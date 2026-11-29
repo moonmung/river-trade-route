@@ -1358,6 +1358,20 @@ h2 {
 
 /* 해상 교역로 표지: 앞에 아이콘(자원, 3:1 은 물음표)과 비율만. 3:1 은 푸른빛 바탕.
    부두 위에 작게 떠서 배와 짐을 가리지 않는다 (아이콘은 18px 로 만들어 14px 로 줄여 그린다). */
+/* 섬 맵: 배 자리를 고르는 동안 해적선 위에 뜨는 안내 (해적선 둘레 바닷길에는 배를 띄울 수 없다) */
+.pirate-note {
+  white-space: nowrap;
+  pointer-events: none;
+  padding: 3px 9px;
+  border: 1.5px solid #8f2219;
+  border-radius: 999px;
+  background-color: var(--parchment-hi);
+  color: #8f2219;
+  font-size: 0.78rem;
+  font-weight: 700;
+  box-shadow: 0 2px 6px rgba(30, 20, 10, 0.3);
+}
+
 .harbor-label {
   display: flex;
   align-items: center;

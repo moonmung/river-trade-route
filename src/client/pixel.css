@@ -37,8 +37,7 @@
 /* 그림은 도트 그대로 키운다 */
 :root[data-art='pixel'] img,
 :root[data-art='pixel'] .art-img,
-:root[data-art='pixel'] .fly-card img,
-:root[data-art='pixel'] .dice-canvas.is-pixel {
+:root[data-art='pixel'] .fly-card img {
   image-rendering: pixelated;
 }
 
@@ -147,4 +146,21 @@
   left: 50%;
   top: 21px;
   transform: translateX(-50%);
+}
+
+/* ── 화풍 바꾸기 단추·[기록] 단추: 짙은 2px 테두리와 도트 그림자 ── */
+:root[data-art='pixel'] .art-toggle,
+:root[data-art='pixel'] .feed-open {
+  border: 2px solid var(--px-line);
+  box-shadow: 2px 2px 0 rgba(26, 18, 32, 0.45);
+}
+
+:root[data-art='pixel'] .art-toggle button + button {
+  border-left: 2px solid var(--px-line);
+}
+
+/* 해적선 안내 쪽지 */
+:root[data-art='pixel'] .pirate-note {
+  border: 2px solid #8f2219;
+  box-shadow: 2px 2px 0 rgba(26, 18, 32, 0.45);
 }

@@ -130,6 +130,9 @@ export class PixelRenderer {
   private deviceH = 1;
   /** 도트 하나의 기기 픽셀 수 */
   private scale = 1;
+  private pixelRatio = 1;
+  /** 지난번 그린 직교 카메라의 확대 배율 */
+  private zoom = 1;
   private lowW = 1;
   private lowH = 1;
 
@@ -182,11 +185,25 @@ export class PixelRenderer {
     return Math.min(window.devicePixelRatio || 1, 3);
   }
 
+  /**
+   * 도트 하나의 기기 픽셀 수. 기본 확대(1)보다 멀리 볼수록 도트도 같은 비율로 작게 해서, 도트 하나가 덮는 보드 넓이를
+   * 기본 확대 때와 비슷하게 둔다 (멀리 보면 소품이 도트 몇 개로 뭉개져 굵어 보이던 것). 가까이 볼 때는 그대로 둔다.
+   * 기기 픽셀 정수로만 바뀌므로 확대 배율이 몇 군데 문턱을 지날 때만 한 번씩 바뀐다.
+   */
+  private scaleFor(zoom: number): number {
+    return Math.max(1, Math.round(PIXEL_SIZE * this.pixelRatio * Math.min(1, zoom)));
+  }
+
   setSize(width: number, height: number, pixelRatio: number): void {
     // three.js 가 캔버스 크기를 정하는 방식(내림)과 맞춘다.
     this.deviceW = Math.max(1, Math.floor(width * pixelRatio));
     this.deviceH = Math.max(1, Math.floor(height * pixelRatio));
-    this.scale = Math.max(1, Math.round(PIXEL_SIZE * pixelRatio));
+    this.pixelRatio = pixelRatio;
+    this.applyScale(this.scaleFor(this.zoom));
+  }
+
+  private applyScale(scale: number): void {
+    this.scale = scale;
     // 스냅 어긋남을 메우려고 사방에 1도트씩 여유를 둔다.
     this.lowW = Math.ceil(this.deviceW / this.scale) + 2;
     this.lowH = Math.ceil(this.deviceH / this.scale) + 2;
@@ -201,6 +218,11 @@ export class PixelRenderer {
 
   render(scene: THREE.Scene, camera: THREE.OrthographicCamera | THREE.PerspectiveCamera): void {
     const u = this.material.uniforms;
+    if (camera instanceof THREE.OrthographicCamera) {
+      this.zoom = camera.zoom;
+      const want = this.scaleFor(this.zoom);
+      if (want !== this.scale) this.applyScale(want);
+    }
     const s = this.scale;
     u.uDepthRange.value = camera.far - camera.near;
     u.uPersp.value = camera instanceof THREE.PerspectiveCamera ? 1 : 0;

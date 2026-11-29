@@ -1,6 +1,6 @@
 // 게임 기록 보기: 보드 왼쪽 위에 이번 턴에 한 일이 한 줄씩 떴다가 천천히 사라지고(TurnFeed),
 // 그 위 [기록] 단추를 누르면 처음부터 지금까지의 기록을 화면 가득 턴별로 묶어 보여 준다(LogOverlay).
-import { useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
+import { useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react';
 import type { RoomView } from '../../shared/protocol';
 import type { GameEvent } from '../../shared/types';
 import { playerColor } from '../theme';
@@ -41,7 +41,20 @@ interface FeedItem {
  * 이번 턴 기록: 새로 생긴 일이 보드 왼쪽 위에 한 줄씩 쌓이고, 한 줄마다 12초쯤 떠 있다가 천천히 옅어져 사라진다.
  * 다음 사람 차례가 되면 지난 턴 줄은 빨리 걷힌다. 처음 들어왔을 때(새로고침 포함)는 지난 기록을 다시 띄우지 않는다.
  */
-export function TurnFeed({ view, players, compact = false, onOpenLog }: { view: RoomView; players: Players; compact?: boolean; onOpenLog: () => void }) {
+export function TurnFeed({
+  view,
+  players,
+  compact = false,
+  onOpenLog,
+  extra,
+}: {
+  view: RoomView;
+  players: Players;
+  compact?: boolean;
+  onOpenLog: () => void;
+  /** [기록] 단추 옆에 함께 둘 것 (화풍 바꾸기 단추) */
+  extra?: ReactNode;
+}) {
   const g = view.game!;
   const [items, setItems] = useState<FeedItem[]>([]);
   const lastSeq = useRef<number | null>(null);
@@ -96,10 +109,13 @@ export function TurnFeed({ view, players, compact = false, onOpenLog }: { view: 
   const leaving = items.filter((it) => it.out);
   return (
     <div className={`turn-feed ${compact ? 'turn-feed-compact' : ''}`}>
-      <button type="button" className="feed-open" onClick={onOpenLog} title="처음부터 지금까지의 기록을 화면 가득 봅니다" aria-label="전체 기록 보기">
-        <ScrollIcon />
-        <span>기록</span>
-      </button>
+      <div className="feed-head">
+        <button type="button" className="feed-open" onClick={onOpenLog} title="처음부터 지금까지의 기록을 화면 가득 봅니다" aria-label="전체 기록 보기">
+          <ScrollIcon />
+          <span>기록</span>
+        </button>
+        {extra}
+      </div>
       <ol className="feed-list" aria-live="polite" aria-label="이번 턴 기록">
         {[...leaving, ...shown].map((it) => (
           <li key={it.seq} className={`feed-line ${it.out ? 'feed-out' : ''}`} style={feedStyle(players, it.actor)}>

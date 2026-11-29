@@ -4,8 +4,6 @@
 // - 만화 음영(볕은 따뜻하게, 그늘은 서늘하게) + 먹선 외곽 + 종이 위 물감 그림자로 수채화 보드와 맞춘다.
 // - 움직이는 동안만 그리고, 쉬는 동안은 캔버스를 숨긴다.
 import * as THREE from 'three';
-import { PIXEL_SIZE } from '../board/pixel';
-import { artStyle, subscribeArt } from '../ui/artStyle';
 import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js';
 import { sfx } from '../sound/sfx';
 import {
@@ -58,6 +56,11 @@ const HOP_TIME = 0.42;
 const HOP_HEIGHT = 0.95;
 /** 멈춘 뒤 합계를 보여 주는 시간 */
 export const REST_MS = 1700;
+/**
+ * 미리 계산한 굴림 기록을 이 배로 빨리 돌려 보인다. 던진 뒤 값이 나오기까지(다 멈추기까지)가 그만큼 짧아진다.
+ * 1.45 면 2초 남짓 구르던 주사위가 1.4초 안팎에 멈춘다. 부딪힘 소리·떨림도 같은 시간에 맞춰 난다.
+ */
+const PLAYBACK_SPEED = 1.45;
 export const REST_SEVEN_MS = 2300;
 const FADE_MS = 420;
 
@@ -303,8 +306,6 @@ export class DiceStage {
     this.renderer.setClearColor(0x000000, 0);
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     document.body.appendChild(this.canvas);
-    // 화풍이 바뀌면 캔버스 해상도를 다시 맞춘다 (도트 화풍은 작은 캔버스를 도트로 키워 보인다).
-    subscribeArt(() => this.resize());
 
     const geometry = new RoundedBoxGeometry(1, 1, 1, 4, DIE_ROUND);
     const materials = FACE_VALUE.map((v) => dieMaterial(faceTexture(v)));
@@ -527,7 +528,7 @@ export class DiceStage {
     const f = this.flight;
     if (!f) return;
     f.values = values;
-    const now = (performance.now() - f.start) / 1000;
+    const now = ((performance.now() - f.start) / 1000) * PLAYBACK_SPEED;
     const fixes = values.map((v, i) => faceCorrection(f.rec.top[i], v));
     // 남의 굴림은 주사위가 처음 나타날 때부터 붙여 둔다. 내 굴림은 지금 이후로 섞어도 티 나지 않는 구간을 찾는다
     // (값을 받고 날렸으면 던진 직후 빙글빙글 도는 동안이다).
@@ -555,7 +556,7 @@ export class DiceStage {
     const f = this.flight;
     if (!f) return;
     window.clearTimeout(this.settleTimer);
-    const left = this.flightLength(f) * 1000 - (performance.now() - f.start);
+    const left = (this.flightLength(f) * 1000) / PLAYBACK_SPEED - (performance.now() - f.start);
     // 화면이 가려져 그리기가 멈춰도 시간에 맞춰 끝낸다.
     this.settleTimer = window.setTimeout(() => this.settle(), Math.max(0, left));
   }
@@ -618,10 +619,7 @@ export class DiceStage {
   private resize(): void {
     this.width = Math.max(1, window.innerWidth);
     this.height = Math.max(1, window.innerHeight);
-    // 도트 화풍: 캔버스를 CSS 픽셀의 1/PIXEL_SIZE 로 그리고 CSS(image-rendering: pixelated)로 키워 보드와 같은 크기의 도트로 보인다.
-    const pixel = artStyle() === 'pixel';
-    this.canvas.classList.toggle('is-pixel', pixel);
-    this.renderer.setPixelRatio(pixel ? 1 / PIXEL_SIZE : Math.min(window.devicePixelRatio || 1, 2));
+    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
     this.renderer.setSize(this.width, this.height, false);
     this.unitPx = THREE.MathUtils.clamp(Math.min(this.width, this.height) * 0.075, 40, 56);
     const distance = this.height / (2 * Math.tan(THREE.MathUtils.degToRad(FOV / 2)) * this.unitPx);
@@ -856,7 +854,7 @@ export class DiceStage {
       }
     } else if (this.flight && (this.mode === 'fly' || this.mode === 'rest' || this.mode === 'fade')) {
       const f = this.flight;
-      const t = (now - f.start) / 1000;
+      const t = ((now - f.start) / 1000) * PLAYBACK_SPEED;
       this.poseFlight(f, t);
       this.clack(f, t);
       if (f.mine) this.vibrate(f, t);

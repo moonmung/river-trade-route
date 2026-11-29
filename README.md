@@ -190,11 +190,11 @@ npm start
 
 | 단계 | 하는 일 | 코드 |
 | --- | --- | --- |
-| 도트로 그리기 | 장면을 화면보다 작은 버퍼(도트 하나 = CSS 2픽셀)에 그린 뒤 보간 없이 정수배로 키운다. 카메라를 도트 격자에 맞춰(스냅) 그리고 남는 1도트 미만은 화면을 밀어 메워, 보드를 끌어도 도트가 지글거리지 않는다. 그림자는 화면 픽셀마다 잡음을 섞는 부드러운 그림자 대신 딱딱한 그림자를 쓴다. | `board/pixel.ts`, `BoardRenderer.ts` 의 `applyStyleLook` |
+| 도트로 그리기 | 장면을 화면보다 작은 버퍼(도트 하나 = CSS 2픽셀, 기본보다 멀리 보면 그만큼 작은 도트)에 그린 뒤 보간 없이 정수배로 키운다. 카메라를 도트 격자에 맞춰(스냅) 그리고 남는 1도트 미만은 화면을 밀어 메워, 보드를 끌어도 도트가 지글거리지 않는다. 그림자는 화면 픽셀마다 잡음을 섞는 부드러운 그림자 대신 딱딱한 그림자를 쓴다. | `board/pixel.ts`, `BoardRenderer.ts` 의 `applyStyleLook` |
 | 팔레트 | 화면에 나가는 모든 색을 64색 팔레트(땅·바다 40색 + 플레이어 12색 × 밝은 면·그늘)의 가장 가까운 색으로 바꾼다. 비슷한 두 색의 한가운데쯤에서만 땅에 붙은 규칙 디더링으로 섞는다. 팔레트는 지금 장면을 도트로 그린 색에서 OKLab k-평균으로 뽑았다. | `board/palette.ts` |
 | 외곽선 | 깊이 경계 바깥에 1도트 외곽선, 물체 윗가장자리에 1도트 밝은 테두리, 플레이어 조각(마을·도시·길) 둘레에 짙은 먹선을 긋는다(노란 조각이 밀밭에, 갈색 조각이 흙 위에 묻히지 않게). | `board/pixel.ts`, `paint.ts` 의 `mark` |
-| 재질·소품 | 음영은 세 단계, 물감 얼룩은 끈다. 땅 텍스처는 평균색 바탕에 굵은 무늬만 남긴 사본을 GPU 에서 한 번 구워 바꿔 끼운다. 풀포기·자갈은 숨기고 울타리는 굵은 울타리로 바꾼다. 바람·양·교역인·연기는 초당 10번으로 끊어 스프라이트처럼 움직인다. | `board/groundFlat.ts`, `paint.ts` 의 `setPaintStyle`, `art/builders.ts` 의 `buildChunkyFence` |
-| HTML 화면 | `<html data-art="pixel">` 일 때 각진 모서리, 짙은 2px 테두리, 번짐 없는 그림자, 평평한 칠로 바꾼다. 카드·버튼 그림은 물건이 있는 곳만 잘라 보이는 크기에 맞춰 도트 그림(원래 색에 대비를 조금 올리고 1도트 외곽선)으로 줄이고, 3D 주사위는 작은 캔버스를 도트로 키운다. 글꼴은 한글 도트 글꼴 갈무리11(Galmuri11, © Lee Minseo, SIL Open Font License 1.1, `galmuri` 패키지로 로컬 설치, 라이선스 전문은 `node_modules/galmuri/dist/LICENSE.txt`)이다. | `src/client/pixel.css`, `ui/artStyle.ts`, `ui/pixelArt.ts` |
+| 재질·소품 | 음영은 세 단계, 물감 얼룩은 끈다. 땅 텍스처는 평균색 바탕에 굵은 무늬만 남긴 사본을 GPU 에서 한 번 구워 바꿔 끼운다. 풀포기·자갈은 숨기고 울타리는 굵은 울타리로 바꾼다. | `board/groundFlat.ts`, `paint.ts` 의 `setPaintStyle`, `art/builders.ts` 의 `buildChunkyFence` |
+| HTML 화면 | `<html data-art="pixel">` 일 때 각진 모서리, 짙은 2px 테두리, 번짐 없는 그림자, 평평한 칠로 바꾼다. 카드·버튼 그림은 물건이 있는 곳만 잘라 보이는 크기에 맞춰 도트 그림(원래 색에 대비를 조금 올리고 1도트 외곽선)으로 줄인다. 3D 주사위는 도트로 바꾸지 않고 두 화풍 모두 같은 주사위를 쓴다. 글꼴은 한글 도트 글꼴 갈무리11(Galmuri11, © Lee Minseo, SIL Open Font License 1.1, `galmuri` 패키지로 로컬 설치, 라이선스 전문은 `node_modules/galmuri/dist/LICENSE.txt`)이다. | `src/client/pixel.css`, `ui/artStyle.ts`, `ui/pixelArt.ts` |
 
 도트 크기는 `board/pixel.ts` 의 `PIXEL_SIZE`(지금 2), 땅 무늬를 얼마나 남길지는 `board/groundFlat.ts` 맨 위 세 값으로 바꾼다.
 
