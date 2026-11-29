@@ -10,7 +10,7 @@ import { MapControls } from 'three/addons/controls/MapControls.js';
 import { RESOURCES, RESOURCE_LABEL, numberPips } from '../../shared/constants';
 import { longestRoadPath } from '../../shared/rules';
 import type { Bundle, Harbor, Resource, TileDef, TileKind } from '../../shared/types';
-import { GOODS_VARIANT, ROAD_DECK_TOP, SOLDIER_REACH, SOLDIER_SHOULDER, type PropKey } from './art/builders';
+import { GOODS_VARIANT, ROAD_DECK_TOP, SOLDIER_REACH, SOLDIER_SHOULDER, buildChunkyFence, type PropKey } from './art/builders';
 import { PARADE_LOWER_MS, paradeTiming, type ParadeTiming } from './parade';
 import { harborLegs } from './harborTrade';
 import type { VictoryPlan, VictoryStep } from './victory';
@@ -35,11 +35,15 @@ import {
   type Placement,
 } from './layout';
 import { hashString, mulberry32, smoothstep } from './art/rng';
-import { GLOW_SLOTS, PaintedRenderer, greyWhenLocked, paintGlow, paintLock, paintMaterial, paintTime } from './paint';
+import { GLOW_SLOTS, PaintedRenderer, greyWhenLocked, paintGlow, paintLock, paintMaterial, paintTime, paintVariant, setPaintStyle } from './paint';
 import { PerfMeter, type PerfRecording, type PerfStats } from './perf';
+import { PixelRenderer } from './pixel';
+import { flattenGroundTexture } from './groundFlat';
 
 export type HighlightKind = 'buildable' | 'placeable';
 export type QualityMode = 'auto' | 'high' | 'low';
+/** 화풍: 수채화·만화풍(paint) 또는 도트(pixel) */
+export type ArtStyle = 'paint' | 'pixel';
 
 /** 보드에서 고른 것: 타일, 꼭짓점(마을·도시 자리), 변(길 자리) */
 export interface BoardSelection {
@@ -104,6 +108,8 @@ export interface BoardOptions {
   onPerf?: (s: PerfStats) => void;
   showTileLabels?: boolean;
   quality?: QualityMode;
+  /** 화풍 (기본 수채화) */
+  style?: ArtStyle;
   /** 소품·조각이 바닥과 옆 소품에 드리우는 그림자 (기본 켬, 품질이 낮음이면 늘 끈다) */
   shadows?: boolean;
 }
@@ -176,6 +182,13 @@ const STREET_LEAD = 0.8;
 const SMOKE_PUFFS = 5;
 /** 바람·양·연기만 움직일 때 프레임 간격 (약 30fps) */
 const AMBIENT_FRAME_MS = 33;
+/**
+ * 도트 화풍의 배경 움직임 박자 (초당 10번). 바람·양·교역인·연기의 시간을 이 간격으로 끊어
+ * 도트 그림의 스프라이트처럼 한 칸씩 움직이게 한다. 카메라 이동과 짓기·생산 같은 연출은 끊지 않는다.
+ */
+const PIXEL_MOTION_STEP_MS = 100;
+/** 도트 화풍에서 숨기는 잔소품 (풀포기·자갈). 도트로는 1~2개짜리 점이 되어 칸 위에 뿌린 얼룩처럼 보이고 칸을 읽기 어렵게 한다. */
+const PIXEL_HIDDEN_PROPS: ReadonlySet<PropKey> = new Set<PropKey>(['tuft', 'pebbles']);
 /**
  * 꼭짓점에 놓는 집(마을)·도시의 크기. 실제 보드게임 말처럼 평평한 판 위에 큼직하게 세워 멀리서도 누구 것인지 보인다.
  * 마을 집은 폭 약 0.5, 키 약 0.55 이다. 도시는 성벽 둘레가 폭 약 0.76, 깊이 약 0.64 이고 큰 탑 깃발까지 키가 약 1.0 이라
@@ -722,7 +735,8 @@ function easeInOut(t: number): number {
 export class BoardRenderer {
   readonly canvas: HTMLCanvasElement;
   private readonly renderer: THREE.WebGLRenderer;
-  private readonly painter: PaintedRenderer;
+  private painter: PaintedRenderer | PixelRenderer;
+  private style: ArtStyle;
   private readonly scene = new THREE.Scene();
   private readonly camera: THREE.OrthographicCamera;
   private readonly controls: MapControls;
@@ -818,6 +832,12 @@ export class BoardRenderer {
   private lastTraderTime = 0;
   /** 소품 하나하나의 인스턴스 자리 (흔들기·톡 튀기기에 쓴다) */
   private instances: PropInstance[] = [];
+  /** 울타리 인스턴스 묶음과 원래 도형 (도트 화풍에서는 굵은 울타리로 바꿔 끼운다) */
+  private fences: { mesh: THREE.InstancedMesh; variant: number; base: THREE.BufferGeometry }[] = [];
+  private chunkyFences = new Map<number, THREE.BufferGeometry>();
+  /** 땅 텍스처를 쓰는 곳 (재질 map, 바닷가 모래 uniform). 도트 화풍에서는 다시 구운 단순한 땅 무늬로 바꿔 끼운다. */
+  private groundUses: { base: THREE.Texture; set: (t: THREE.Texture) => void }[] = [];
+  private flatGround = new Map<THREE.Texture, THREE.Texture>();
   private instancesByTile = new Map<string, PropInstance[]>();
   private sheep: PropInstance[] = [];
   /** 양마다 걸음 시계(초). 눌려 튀는 동안은 멈췄다가 이어 가서 튄 자리에서 다시 걷는다. */
@@ -906,7 +926,9 @@ export class BoardRenderer {
     this.renderer.shadowMap.type = THREE.PCFShadowMap;
     this.renderer.shadowMap.autoUpdate = false;
     this.shadowsWanted = options.shadows ?? true;
-    this.painter = new PaintedRenderer(this.renderer, this.quality === 'low' ? 0 : 4);
+    this.style = options.style ?? 'paint';
+    this.painter = this.makePainter();
+    this.applyStyleLook();
     this.canvas = this.renderer.domElement;
     this.canvas.className = 'board-canvas';
     this.canvas.setAttribute('aria-label', '3D 보드. 타일을 눌러 선택합니다.');
@@ -1010,6 +1032,7 @@ export class BoardRenderer {
     }
     this.art = art;
     this.buildGround();
+    this.applyGroundStyle();
     this.buildProps(placements);
     this.buildPiecePools();
     this.buildHighlights();
@@ -1100,11 +1123,13 @@ export class BoardRenderer {
    * 움직임을 끈 상태에서도 타일 튀기는 끝까지 재생한다.
    */
   private updateMotion(now: number): boolean {
-    const t = now / 1000;
+    // 도트 화풍: 배경 움직임의 시간을 초당 10번으로 끊는다 (눌린 칸이 튀는 연출은 아래에서 끊지 않은 now 를 쓴다).
+    const ambientNow = this.style === 'pixel' ? Math.floor(now / PIXEL_MOTION_STEP_MS) * PIXEL_MOTION_STEP_MS : now;
+    const t = ambientNow / 1000;
     if (this.motion) paintTime.value = t;
     // 길 위 교역인 (탭을 오래 비웠다 돌아와도 한 번에 멀리 가지 않게 한 프레임을 0.1초로 묶는다)
-    const dt = Math.min(0.1, Math.max(0, (now - this.lastTraderTime) / 1000));
-    this.lastTraderTime = now;
+    const dt = Math.min(0.1, Math.max(0, (ambientNow - this.lastTraderTime) / 1000));
+    this.lastTraderTime = ambientNow;
     if (this.motion && this.traders.length) this.updateTraders(dt);
     if (this.motion && this.hintDots && (this.hintDots.count || this.hintRings?.count)) {
       const pulse = 0.5 + 0.35 * (0.5 + 0.5 * Math.sin(t * 2.6));
@@ -1415,7 +1440,52 @@ export class BoardRenderer {
 
   private groundMaterial(key: GroundTextureKey, fallback: string, wash = 1): THREE.MeshToonMaterial {
     const map = this.art?.ground(key) ?? null;
-    return this.own(paintMaterial({ map, color: map ? '#ffffff' : fallback, wash }));
+    const m = this.own(paintMaterial({ map, color: map ? '#ffffff' : fallback, wash }));
+    if (map) this.groundUses.push({ base: map, set: (t) => (m.map = t) });
+    return m;
+  }
+
+  /**
+   * 도트 화풍에서는 땅 텍스처를 "거의 단색 바탕에 굵은 무늬만" 남긴 사본으로 바꿔 끼운다 (groundFlat.ts).
+   * 사본은 처음 도트로 바꿀 때 한 번만 굽고, 수채화로 돌아오면 원래 텍스처를 다시 끼운다.
+   */
+  private applyGroundStyle(): void {
+    for (const use of this.groundUses) {
+      let tex = use.base;
+      if (this.style === 'pixel') {
+        let flat = this.flatGround.get(use.base);
+        if (!flat) {
+          flat = this.own(flattenGroundTexture(this.renderer, use.base));
+          this.flatGround.set(use.base, flat);
+        }
+        tex = flat;
+      }
+      use.set(tex);
+    }
+  }
+
+  /** 도트 화풍에서는 잔소품(풀포기·자갈)과 그 접촉 그림자를 숨긴다. */
+  private applyClutterStyle(): void {
+    const hide = this.style === 'pixel';
+    const done = new Set<THREE.InstancedMesh>();
+    for (const inst of this.instances) {
+      const p = inst.p;
+      if (!PIXEL_HIDDEN_PROPS.has(p.key)) continue;
+      for (const mesh of inst.parts) {
+        if (done.has(mesh)) continue;
+        done.add(mesh);
+        mesh.visible = !hide;
+      }
+      if (inst.shadow >= 0 && this.propShadows) {
+        const r = hide ? 0 : p.shadow * p.scale * 2;
+        this.propShadows.setMatrixAt(
+          inst.shadow,
+          compose(p.x + SHADOW_SHIFT.x * p.scale, p.y + 0.004, p.z + SHADOW_SHIFT.y * p.scale, p.rotY, r * (p.shadowAspect ?? 1), 1, r),
+        );
+        this.propShadows.instanceMatrix.needsUpdate = true;
+      }
+    }
+    if (done.size) this.shadowDirty = true;
   }
 
   private buildGround(): void {
@@ -1438,7 +1508,9 @@ export class BoardRenderer {
     scaleUV(landGeo, 0.5);
     // 윗면에는 빈 변마다 희끄무레한 샛길을 함께 칠한다 (따로 그리는 띠가 없어 그리기 호출이 늘지 않는다).
     const dirtTop = this.withShoreSand(this.withFootpaths(this.groundMaterial('ground_dirt', GROUND_FALLBACK.dirt)), coasts);
-    const dirtSide = this.own(paintMaterial({ color: '#9a7752', map: this.art?.ground('ground_dirt') ?? null }));
+    const dirtSideMap = this.art?.ground('ground_dirt') ?? null;
+    const dirtSide = this.own(paintMaterial({ color: '#9a7752', map: dirtSideMap }));
+    if (dirtSideMap) this.groundUses.push({ base: dirtSideMap, set: (t) => (dirtSide.map = t) });
     const landMesh = new THREE.Mesh(landGeo, [dirtTop, dirtSide]);
     landMesh.userData.ground = true;
     this.scene.add(landMesh);
@@ -1841,6 +1913,7 @@ export class BoardRenderer {
       uSandMap: { value: sandMap ?? white },
       uSandTint: { value: new THREE.Color(sandMap ? '#ffffff' : GROUND_FALLBACK.sand) },
     };
+    if (sandMap) this.groundUses.push({ base: sandMap, set: (t) => (uniforms.uSandMap.value = t) });
     const base = m.onBeforeCompile;
     m.onBeforeCompile = (shader, renderer) => {
       base.call(m, shader, renderer);
@@ -1916,6 +1989,7 @@ export class BoardRenderer {
       for (const part of template.parts) {
         const mesh = new THREE.InstancedMesh(part.geometry, part.material, list.length);
         if (key === 'sheep') mesh.userData.moving = true;
+        if (key === 'fence' && template.parts.length === 1) this.fences.push({ mesh, variant, base: part.geometry });
         list.forEach((p, i) =>
           mesh.setMatrixAt(i, compose(p.x, p.y, p.z, p.rotY, p.scale * (p.stretch ?? 1), p.scale * (p.sy ?? 1), p.scale)),
         );
@@ -1925,6 +1999,7 @@ export class BoardRenderer {
       }
       list.forEach((p, i) => this.instances.push({ p, parts: meshes, index: i, shadow: -1 }));
     }
+    this.applyFenceStyle();
     // 미리 구운 접촉 그림자: 모든 소품을 한 번의 그리기 호출로 처리한다.
     const shadowed = placements.filter((p) => p.shadow > 0);
     const quad = this.own(new THREE.PlaneGeometry(1, 1).rotateX(-Math.PI / 2));
@@ -1971,6 +2046,7 @@ export class BoardRenderer {
       return Math.max(0.14, Math.min(0.36, edge - 0.08, clear - 0.02));
     });
     this.kilnTops = placements.filter((p) => p.key === 'kiln').map((p) => new THREE.Vector3(p.x, p.y + 0.45 * p.scale, p.z));
+    this.applyClutterStyle();
   }
 
   /**
@@ -1982,6 +2058,7 @@ export class BoardRenderer {
     const art = this.art!;
     const nv = this.geo.vertices.length;
     const ne = this.geo.edges.length;
+    const marked = new Map<THREE.Material, THREE.Material>();
     const pools: [BoardPieceKind, PropKey, number][] = [
       ['village', 'house', nv],
       ['city', 'city', nv],
@@ -1990,9 +2067,16 @@ export class BoardRenderer {
     ];
     for (const [kind, key, capacity] of pools) {
       // 플레이어 조각은 기사단 동상이 선 칸 가장자리에 있어도 제 색을 지킨다.
+      // 조각 표시(mark)를 단 재질로 그려 도트 화풍에서 조각 둘레에 짙은 외곽선이 생기게 한다.
       const template = art.prop(key, 0, true);
       for (const part of template.parts) {
-        const mesh = new THREE.InstancedMesh(part.geometry, part.material, capacity);
+        let material = marked.get(part.material);
+        if (!material) {
+          const v = paintVariant(part.material, { mark: true });
+          material = v === part.material ? v : this.own(v);
+          marked.set(part.material, material);
+        }
+        const mesh = new THREE.InstancedMesh(part.geometry, material, capacity);
         mesh.count = 0;
         if (part.tint) {
           for (let i = 0; i < capacity; i++) mesh.setColorAt(i, new THREE.Color('#ffffff'));
@@ -3018,7 +3102,8 @@ export class BoardRenderer {
       const el = document.createElement('div');
       el.className = `harbor-label ${h.resource ? `harbor-res harbor-${h.resource}` : 'harbor-any'}`;
       // 앞에 아이콘(자원, 3:1 은 물음표)만 두고 비율을 쓴다. 이름은 마우스를 올리면 나온다.
-      el.innerHTML = `${this.options.harborIcon?.(h.resource) ?? ''}<b>${h.resource ? '2:1' : '3:1'}</b>`;
+      el.dataset.res = h.resource ?? '';
+      el.innerHTML = this.harborLabelHtml(h.resource);
       el.title = h.resource ? `해상 교역로: ${RESOURCE_LABEL[h.resource]} 2장 → 원하는 자원 1장` : '해상 교역로: 같은 자원 3장 → 원하는 자원 1장';
       this.overlay.appendChild(el);
       this.harborLabels.push({ el, world: s.dock.clone().addScaledVector(s.n, 0.42).setY(0.36), anchor: 'translate(-50%, -50%) scale(var(--tz, 1))' });
@@ -3067,6 +3152,8 @@ export class BoardRenderer {
       const key = `${n}:${locked}`;
       if (item.el.dataset.key !== key) {
         item.el.dataset.key = key;
+        // 숫자 (도트 화풍에서 글자 모양마다 다른 좌우 여백을 맞출 때 쓴다: pixel.css)
+        item.el.dataset.n = String(n);
         item.el.className = `num-token${n === 6 || n === 8 ? ' num-hot' : ''}${locked ? ' num-locked' : ''}`;
         // 바깥 요소는 자리(transform)만 맡고, 원판과 튀는 연출은 안쪽 요소가 맡는다 (scale 연출이 자리까지 늘리지 않게).
         item.el.innerHTML = `<span class="num-face"><b>${n}</b><i>${'•'.repeat(numberPips(n))}</i></span>${locked ? LOCK_SVG : ''}`;
@@ -4347,6 +4434,82 @@ export class BoardRenderer {
     this.requestRender();
   }
 
+  private makePainter(): PaintedRenderer | PixelRenderer {
+    return this.style === 'pixel' ? new PixelRenderer(this.renderer) : new PaintedRenderer(this.renderer, this.quality === 'low' ? 0 : 4);
+  }
+
+  /**
+   * 화풍에 맞춰 재질·그림자를 바꾼다. 도트에서는
+   * - 그림자를 딱딱한 그림자(Basic)로 그린다. 부드러운 그림자(PCF)는 화면 픽셀마다 다른 잡음으로 샘플을 돌려서,
+   *   보드를 끌 때마다 그림자 가장자리 도트가 깜빡인다. 딱딱한 그림자는 도트 격자에 붙어 움직이지 않는다.
+   * - 물감 얼룩을 끄고 음영을 세 단계로 줄인다 (paint.ts setPaintStyle).
+   */
+  private applyStyleLook(): void {
+    setPaintStyle(this.style);
+    this.applyFenceStyle();
+    this.applyClutterStyle();
+    this.applyGroundStyle();
+    const type = this.style === 'pixel' ? THREE.BasicShadowMap : THREE.PCFShadowMap;
+    if (this.renderer.shadowMap.type !== type) {
+      // 그림자 맵을 다시 그릴 때 three.js 가 새 형식으로 맵을 만들고 재질을 다시 컴파일한다.
+      this.renderer.shadowMap.type = type;
+      this.shadowDirty = true;
+    }
+  }
+
+  /**
+   * 도트 화풍에서는 울타리를 굵은 울타리로 바꿔 끼운다. 기본 확대에서 가는 가로대가 도트 사이에 끼어 점선처럼 끊기기 때문이다.
+   * 수채화로 돌아오면 원래 도형으로 되돌린다.
+   */
+  private applyFenceStyle(): void {
+    for (const f of this.fences) {
+      let geo = f.base;
+      if (this.style === 'pixel') {
+        let chunky = this.chunkyFences.get(f.variant);
+        if (!chunky) {
+          chunky = this.own(buildChunkyFence(f.variant)[0].geometry);
+          this.chunkyFences.set(f.variant, chunky);
+        }
+        geo = chunky;
+      }
+      if (f.mesh.geometry !== geo) {
+        f.mesh.geometry = geo;
+        f.mesh.computeBoundingSphere();
+        this.shadowDirty = true;
+      }
+    }
+  }
+
+  private harborLabelHtml(resource: Resource | null): string {
+    return `${this.options.harborIcon?.(resource) ?? ''}<b>${resource ? '2:1' : '3:1'}</b>`;
+  }
+
+  /** 교역로 표지의 자원 그림을 다시 그린다 (화풍이 바뀌거나 도트 그림이 준비되었을 때). */
+  refreshHarborIcons(): void {
+    for (const l of this.harborLabels) {
+      const res = (l.el.dataset.res || null) as Resource | null;
+      const html = this.harborLabelHtml(res);
+      if (l.el.innerHTML !== html) l.el.innerHTML = html;
+    }
+  }
+
+  /** 화풍을 바꾼다 (그리는 방식만 바뀌고 장면은 그대로다). */
+  setStyle(style: ArtStyle): void {
+    if (style === this.style) return;
+    this.style = style;
+    this.painter.dispose();
+    this.painter = this.makePainter();
+    this.applyStyleLook();
+    this.pixelStep = 0;
+    this.perf.resetRecent();
+    const ratio = this.pixelRatioTarget();
+    this.renderer.setPixelRatio(ratio);
+    this.renderer.setSize(this.width, this.height, false);
+    this.painter.setSize(this.width, this.height, ratio);
+    this.drawNow();
+    this.requestRender();
+  }
+
   setQuality(mode: QualityMode): void {
     this.quality = mode;
     this.applyShadows();
@@ -4468,6 +4631,8 @@ export class BoardRenderer {
   }
 
   private pixelRatioTarget(): number {
+    // 도트 화풍은 작은 버퍼에 그려 키우므로 캔버스는 기기 해상도 그대로 둔다 (도트 크기가 품질에 따라 바뀌지 않게).
+    if (this.style === 'pixel') return PixelRenderer.pixelRatio();
     const dpr = window.devicePixelRatio || 1;
     if (this.quality === 'low') return Math.min(dpr, 1);
     const max = Math.min(dpr, 2);
@@ -4753,7 +4918,8 @@ export class BoardRenderer {
     // 바람·양·연기만 움직이는 동안에는 초당 30번 정도만 그린다 (배터리를 아낀다).
     const busy = this.interacting || this.anims.length > 0 || this.tokens.length > 0 || this.sparkles.length > 0 || this.bouncing.size > 0;
     const ambient = this.motion && this.ready && !document.hidden;
-    if (!busy && ambient && now - this.lastAmbient < AMBIENT_FRAME_MS) {
+    const ambientGap = this.style === 'pixel' ? PIXEL_MOTION_STEP_MS : AMBIENT_FRAME_MS;
+    if (!busy && ambient && now - this.lastAmbient < ambientGap) {
       this.rafId = requestAnimationFrame(this.frame);
       return;
     }
@@ -4798,7 +4964,7 @@ export class BoardRenderer {
 
   /** 자동 품질: 움직이는 동안 평균 프레임이 30fps 를 못 넘기면 내부 해상도부터 낮춘다. */
   private autoQuality(): void {
-    if (this.quality !== 'auto') return;
+    if (this.quality !== 'auto' || this.style === 'pixel') return;
     const avg = this.perf.recentAvg(45);
     if (avg !== null && avg > 36 && this.pixelStep < 3) {
       const before = this.pixelRatioTarget();

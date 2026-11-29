@@ -8,6 +8,8 @@ import { RESOURCE_LABEL, TILE_KIND_LABEL, numberPips } from '../../shared/consta
 import type { TileDef } from '../../shared/types';
 import { playerColor } from '../theme';
 import { RESOURCE_ART } from '../ui/art';
+import { useArtVersion } from '../ui/artStyle';
+import { artSrc } from '../ui/pixelArt';
 import { ResourceIcon } from '../ui/icons';
 import type { BoardSelection, BoardState } from './BoardRenderer';
 
@@ -37,6 +39,7 @@ export function FlatBoard({
   pin?: { sel: BoardSelection; node: ReactNode } | null;
   marks?: { key: string | number; sel: BoardSelection; node: ReactNode }[];
 }) {
+  useArtVersion();
   const geo = useMemo(() => boardFor(tiles), [tiles]);
   const pad = state.harbors?.length ? 0.85 : 0.4;
   const xs = geo.vertices.map((v) => v.x);
@@ -117,7 +120,7 @@ export function FlatBoard({
                   <ResourceIcon kind={t.kind} size={0.44} />
                 </g>
               ) : (
-                <image href={RESOURCE_ART[t.kind]} x={c.x - 0.26} y={c.y - 0.58} width={0.52} height={0.52} />
+                <image href={artSrc(RESOURCE_ART[t.kind], 40)} x={c.x - 0.26} y={c.y - 0.58} width={0.52} height={0.52} />
               )}
               {num ? (
                 <>

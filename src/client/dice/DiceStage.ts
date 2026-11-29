@@ -4,6 +4,8 @@
 // - 만화 음영(볕은 따뜻하게, 그늘은 서늘하게) + 먹선 외곽 + 종이 위 물감 그림자로 수채화 보드와 맞춘다.
 // - 움직이는 동안만 그리고, 쉬는 동안은 캔버스를 숨긴다.
 import * as THREE from 'three';
+import { PIXEL_SIZE } from '../board/pixel';
+import { artStyle, subscribeArt } from '../ui/artStyle';
 import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js';
 import { sfx } from '../sound/sfx';
 import {
@@ -301,6 +303,8 @@ export class DiceStage {
     this.renderer.setClearColor(0x000000, 0);
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     document.body.appendChild(this.canvas);
+    // 화풍이 바뀌면 캔버스 해상도를 다시 맞춘다 (도트 화풍은 작은 캔버스를 도트로 키워 보인다).
+    subscribeArt(() => this.resize());
 
     const geometry = new RoundedBoxGeometry(1, 1, 1, 4, DIE_ROUND);
     const materials = FACE_VALUE.map((v) => dieMaterial(faceTexture(v)));
@@ -614,7 +618,10 @@ export class DiceStage {
   private resize(): void {
     this.width = Math.max(1, window.innerWidth);
     this.height = Math.max(1, window.innerHeight);
-    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+    // 도트 화풍: 캔버스를 CSS 픽셀의 1/PIXEL_SIZE 로 그리고 CSS(image-rendering: pixelated)로 키워 보드와 같은 크기의 도트로 보인다.
+    const pixel = artStyle() === 'pixel';
+    this.canvas.classList.toggle('is-pixel', pixel);
+    this.renderer.setPixelRatio(pixel ? 1 / PIXEL_SIZE : Math.min(window.devicePixelRatio || 1, 2));
     this.renderer.setSize(this.width, this.height, false);
     this.unitPx = THREE.MathUtils.clamp(Math.min(this.width, this.height) * 0.075, 40, 56);
     const distance = this.height / (2 * Math.tan(THREE.MathUtils.degToRad(FOV / 2)) * this.unitPx);

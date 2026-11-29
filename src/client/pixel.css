@@ -1,0 +1,150 @@
+/* 도트 화풍 UI.
+   <html data-art="pixel"> 일 때만 켜진다 (ui/artStyle.ts). 수채화 화면(styles.css, game.css)은 그대로 두고 그 위에 덮어쓴다.
+   - 글꼴: 갈무리11 (한글 도트 글꼴, OFL). 글자 가장자리를 흐리게 다듬지 않는다.
+   - 모서리: 손으로 오린 듯한 둥근 모서리 대신 각진 모서리.
+   - 그림자: 번지는 그림자 대신 한쪽으로 딱 떨어지는 도트 그림자.
+   - 종이·물감 결: 끄고 평평한 색으로 칠한다 (도트 그림은 면을 고른 색으로 칠한다).
+   - 그림: 키울 때 흐리게 보간하지 않고 도트 그대로 키운다. */
+:root[data-art='pixel'] {
+  --font: 'Galmuri11', 'Hahmlet Variable', 'Noto Sans KR', sans-serif;
+  --font-title: 'Galmuri11', 'Hahmlet Variable', 'Noto Sans KR', sans-serif;
+  --radius: 0px;
+  --wobble: 0px;
+  --wobble-sm: 0px;
+  /* 도트 그림자: 오른쪽 아래로 3px, 번짐 없음 */
+  --shadow: 3px 3px 0 rgba(26, 18, 32, 0.5);
+  --tex-grain: linear-gradient(transparent, transparent);
+  --tex-wash: linear-gradient(transparent, transparent);
+  --tex-water: linear-gradient(transparent, transparent);
+  /* 도트 테두리 색 (짙은 먹) */
+  --px-line: #2a1f33;
+}
+
+:root[data-art='pixel'] body {
+  background-image: none;
+  -webkit-font-smoothing: none;
+  -moz-osx-font-smoothing: unset;
+  font-smooth: never;
+}
+
+/* 둥근 모서리를 모두 각지게 */
+:root[data-art='pixel'] *,
+:root[data-art='pixel'] *::before,
+:root[data-art='pixel'] *::after {
+  border-radius: 0 !important;
+}
+
+/* 그림은 도트 그대로 키운다 */
+:root[data-art='pixel'] img,
+:root[data-art='pixel'] .art-img,
+:root[data-art='pixel'] .fly-card img,
+:root[data-art='pixel'] .dice-canvas.is-pixel {
+  image-rendering: pixelated;
+}
+
+/* 선 아이콘(SVG)도 가장자리를 다듬지 않는다 */
+:root[data-art='pixel'] svg {
+  shape-rendering: crispEdges;
+}
+
+/* ── 버튼: 평평한 색 + 짙은 2px 테두리 + 도트 입체(왼쪽 위 밝게, 오른쪽 아래 어둡게) ── */
+:root[data-art='pixel'] .btn {
+  background-image: none;
+  border: 2px solid var(--px-line);
+  box-shadow:
+    inset -2px -2px 0 rgba(0, 0, 0, 0.2),
+    inset 2px 2px 0 rgba(255, 255, 255, 0.45),
+    2px 2px 0 var(--px-line);
+  transition: none;
+}
+
+:root[data-art='pixel'] .btn-primary,
+:root[data-art='pixel'] .btn-start {
+  background-image: none;
+  border-color: var(--px-line);
+  box-shadow:
+    inset -2px -2px 0 rgba(0, 0, 0, 0.3),
+    inset 2px 2px 0 rgba(255, 255, 255, 0.25),
+    2px 2px 0 var(--px-line);
+}
+
+/* 누르면 그림자 자리로 2px 내려앉는다 */
+:root[data-art='pixel'] .btn:active:not(:disabled) {
+  transform: translate(2px, 2px);
+  box-shadow: inset 2px 2px 0 rgba(0, 0, 0, 0.22);
+}
+
+/* ── 창·판: 짙은 2px 테두리와 딱 떨어지는 그림자 ── */
+:root[data-art='pixel'] .card,
+:root[data-art='pixel'] .order-panel,
+:root[data-art='pixel'] .trade-panel,
+:root[data-art='pixel'] .tile-card,
+:root[data-art='pixel'] .toast,
+:root[data-art='pixel'] .conn-banner,
+:root[data-art='pixel'] .mode-banner,
+:root[data-art='pixel'] .placement-banner,
+:root[data-art='pixel'] .dice-tray,
+:root[data-art='pixel'] .dice-total {
+  border: 2px solid var(--px-line);
+  box-shadow: var(--shadow);
+}
+
+/* ── 입력칸: 안으로 파인 도트 테두리 ── */
+:root[data-art='pixel'] .input,
+:root[data-art='pixel'] select {
+  border: 2px solid var(--px-line);
+  box-shadow: inset 2px 2px 0 rgba(0, 0, 0, 0.12);
+}
+
+:root[data-art='pixel'] .input:focus {
+  border-color: var(--river);
+  box-shadow: inset 2px 2px 0 rgba(0, 0, 0, 0.12), 0 0 0 2px var(--river);
+}
+
+/* ── 손에 든 카드: 짙은 2px 테두리, 번짐 없는 그림자 (겹친 카드 더미도 같다) ── */
+:root[data-art='pixel'] .hcard-face,
+:root[data-art='pixel'] .hcard::before,
+:root[data-art='pixel'] .hcard::after {
+  border: 2px solid var(--px-line);
+  box-shadow:
+    inset 2px 2px 0 rgba(255, 255, 255, 0.4),
+    2px 2px 0 rgba(26, 18, 32, 0.45);
+}
+
+/* ── 숫자 패: 각진 모서리 규칙에서 빼고 둥근 원판으로 둔다 (평평한 양피지 칠 + 짙은 2px 테두리 + 도트 그림자) ── */
+:root[data-art='pixel'] .num-face {
+  border-radius: 50% !important;
+  background: #f3e6c4;
+  border: 2px solid var(--px-line);
+  box-shadow: 2px 2px 0 rgba(26, 18, 32, 0.5);
+  font-family: var(--font-title);
+}
+
+:root[data-art='pixel'] .num-locked .num-face {
+  background: #cfc8ba;
+}
+
+/* 숫자 패 글자 자리: 갈무리 숫자는 글자 칸보다 잉크가 0.7px 왼쪽·0.5px 아래에 그려지고, 점과 한 덩어리로 가운데 두면
+   숫자가 원판 가운데보다 2.5px 위로 뜬다. 그래서 숫자만 원판 가운데에 두고(잉크 보정, 눈으로 볼 때 가운데처럼 보이도록 1px 위),
+   점은 숫자 아래 3px 띄워 따로 둔다. */
+:root[data-art='pixel'] .num-face {
+  position: relative;
+}
+
+:root[data-art='pixel'] .num-face b {
+  margin-top: 0;
+  line-height: 17px;
+  transform: translate(0.7px, -1.5px);
+}
+
+/* '11' 은 1 글자 오른쪽 여백이 커서 잉크가 1.6px 왼쪽에 있다 */
+:root[data-art='pixel'] .num-token[data-n='11'] .num-face b {
+  transform: translate(1.6px, -1.5px);
+}
+
+:root[data-art='pixel'] .num-face i {
+  position: absolute;
+  left: 50%;
+  top: 21px;
+  transform: translateX(-50%);
+}

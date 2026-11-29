@@ -6,6 +6,7 @@ import { useSyncExternalStore } from 'react';
 import { RESOURCES, emptyBundle } from '../../shared/constants';
 import type { Bundle, Resource } from '../../shared/types';
 import { RESOURCE_ART } from '../ui/art';
+import { artSrc } from '../ui/pixelArt';
 
 /** 사람마다 아직 날아가는 중이라 손에 넣지 않은 카드 */
 let held: Record<string, Bundle> = {};
@@ -146,7 +147,7 @@ function launch(card: FlyCard, target: Element, onLand: () => void): void {
   el.setAttribute('aria-hidden', 'true');
   if (!card.back) {
     const img = document.createElement('img');
-    img.src = RESOURCE_ART[card.resource];
+    img.src = artSrc(RESOURCE_ART[card.resource], 64);
     img.alt = '';
     img.draggable = false;
     el.appendChild(img);

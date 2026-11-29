@@ -4,8 +4,11 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import type { Resource } from '../../shared/types';
 import { PLAYER_COLORS, personSvgMarkup } from '../theme';
 import { AnyResourceIcon, ResourceIcon } from '../ui/icons';
+import { RESOURCE_ART } from '../ui/art';
+import { artSrc } from '../ui/pixelArt';
+import { useArtVersion } from '../ui/artStyle';
 import type { ArtReport, LoadProgress } from './assets';
-import { BoardRenderer, type BoardSelection, type BoardState, type Insets, type QualityMode } from './BoardRenderer';
+import { BoardRenderer, type ArtStyle, type BoardSelection, type BoardState, type Insets, type QualityMode } from './BoardRenderer';
 import type { PerfStats } from './perf';
 
 export interface BoardViewProps {
@@ -13,6 +16,8 @@ export interface BoardViewProps {
   state: BoardState;
   insets?: Insets;
   quality?: QualityMode;
+  /** 화풍: 수채화(paint) 또는 도트(pixel) */
+  artStyle?: ArtStyle;
   showTileLabels?: boolean;
   /** 바람·양·연기 움직임 */
   motion?: boolean;
@@ -33,7 +38,8 @@ const ZERO: Insets = { top: 0, right: 0, bottom: 0, left: 0 };
 /** 교역로 표지 아이콘 (자원 아이콘, 3:1 은 물음표). 보드 위 HTML 표지에 넣을 SVG 문자열로 한 번만 만든다. */
 const harborIcons = new Map<string, string>();
 function harborIcon(resource: Resource | null): string {
-  const key = resource ?? 'any';
+  // 도트 화풍이면 그림 주소가 도트 그림으로 바뀌므로 그 주소까지 열쇠에 넣는다.
+  const key = `${resource ?? 'any'}|${resource ? artSrc(RESOURCE_ART[resource], 18) : ''}`;
   let html = harborIcons.get(key);
   if (html === undefined) {
     html = renderToStaticMarkup(resource ? <ResourceIcon kind={resource} size={18} /> : <AnyResourceIcon size={18} />);
@@ -62,6 +68,7 @@ export default function BoardView(props: BoardViewProps) {
         ownerMarkup: (i) => personSvgMarkup(i, 16),
         harborIcon,
         quality: propsRef.current.quality,
+        style: propsRef.current.artStyle,
         showTileLabels: propsRef.current.showTileLabels,
         motion: propsRef.current.motion ?? true,
         shadows: propsRef.current.shadows ?? true,
@@ -108,6 +115,16 @@ export default function BoardView(props: BoardViewProps) {
   useEffect(() => {
     if (props.quality) rendererRef.current?.setQuality(props.quality);
   }, [props.quality]);
+
+  useEffect(() => {
+    rendererRef.current?.setStyle(props.artStyle ?? 'paint');
+  }, [props.artStyle]);
+
+  // 화풍이 바뀌거나 도트 카드 그림이 다 만들어지면 교역로 표지의 자원 그림도 바꾼다.
+  const artVersion = useArtVersion();
+  useEffect(() => {
+    rendererRef.current?.refreshHarborIcons();
+  }, [artVersion]);
 
   useEffect(() => {
     rendererRef.current?.setTileLabelsVisible(props.showTileLabels ?? true);

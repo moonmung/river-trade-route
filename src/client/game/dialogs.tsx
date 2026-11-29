@@ -202,6 +202,8 @@ export function SpotConfirm({ view, sel, onClose, onDone }: { view: RoomView; se
 
 export interface GameSettings {
   quality: 'auto' | 'high' | 'low';
+  /** 화풍 (저장된 값이 없으면 수채화) */
+  art?: 'paint' | 'pixel';
   flat: boolean;
   perf: boolean;
   /** 보드 움직임 (바람·양·가마 연기). 저장된 값이 없으면 기기의 '동작 줄이기' 설정을 따른다. */
@@ -301,6 +303,13 @@ export function MenuDialog({
               <option value="auto">자동 (느리면 내부 해상도를 낮춤)</option>
               <option value="high">높음</option>
               <option value="low">낮음 (배터리 절약)</option>
+            </select>
+          </label>
+          <label>
+            화풍{' '}
+            <select value={settings.art ?? 'paint'} onChange={(e) => onSettings({ ...settings, art: e.target.value as 'paint' | 'pixel' })}>
+              <option value="paint">수채화</option>
+              <option value="pixel">도트 (시험 중)</option>
             </select>
           </label>
           <label>

@@ -38,6 +38,7 @@ import { FullscreenButton } from '../ui/FullscreenButton';
 import { AwayBanner, AwayButton, useAwayNotices } from '../game/away';
 import { SpectacleHost, useVictoryActive, victoryBarHeight } from '../ui/spectacle';
 import { DiceTray } from '../dice/DiceTray';
+import { setArtStyle } from '../ui/artStyle';
 
 const DEFAULT_SETTINGS: GameSettings = { quality: 'auto', flat: false, perf: false };
 /** 순서가 정해진 뒤 결과 창을 띄워 두는 시간 */
@@ -92,6 +93,8 @@ export default function Game({ view, onRenderer, children }: { view: RoomView; o
   }, [g.myResources, held, view.you]);
 
   useEffect(() => () => clearFlyingCards(), []);
+  // 화풍을 보드 밖 화면(카드·버튼·글꼴·주사위)에도 알린다.
+  useEffect(() => setArtStyle(settings.art ?? 'paint'), [settings.art]);
 
   // 건설 모드는 더 이상 지을 수 없게 되면(턴 종료, 비용 부족 등) 자동으로 끈다.
   useEffect(() => {
@@ -295,6 +298,7 @@ export default function Game({ view, onRenderer, children }: { view: RoomView; o
             state={boardState}
             insets={boardInsets}
             quality={settings.quality}
+            artStyle={settings.art ?? 'paint'}
             showTileLabels={false}
             motion={settings.motion ?? !prefersReducedMotion()}
             shadows={settings.shadows ?? true}

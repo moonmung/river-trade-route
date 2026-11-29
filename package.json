@@ -21,6 +21,7 @@
     "@fontsource-variable/hahmlet": "^5.3.0",
     "compression": "^1.8.1",
     "express": "^5.3.0",
+    "galmuri": "^2.40.3",
     "socket.io": "^4.8.4"
   },
   "devDependencies": {
