@@ -3,7 +3,7 @@
 // 맵 모양은 게임마다 다를 수 있어서, 게임 상태에 실린 타일 묶음으로 보드를 만들어 쓴다 (boardOf).
 // 좌표 단위: 타일 외접원 반지름 = 1. x 는 오른쪽, y 는 아래쪽(A 줄이 위)이며 타일 중심은 (√3·(q + r/2), 1.5·r) 이다.
 import { NUMBER_TOKENS, TILES } from './constants';
-import type { Harbor, Resource, TileDef, TileId } from './types';
+import type { Harbor, Resource, SeaCell, TileDef, TileId } from './types';
 
 export type VertexId = string;
 export type EdgeId = string;
@@ -118,23 +118,190 @@ export function boardGeometry(tiles: readonly TileDef[]): BoardGeometry {
   };
 }
 
-/** 한 게임의 보드: 타일 묶음과 거기서 계산한 꼭짓점·변. 게임마다 맵 모양과 땅 배치가 다를 수 있어 규칙 함수는 이 값을 받아 쓴다. */
+// ───────────────────────── 바닷길 (배) ─────────────────────────
+
+/** 배가 지나는 꼭짓점. 땅에 닿은 꼭짓점은 땅 보드와 같은 ID(v…)이고, 바다 한가운데 꼭짓점은 w… 다. */
+export interface SeaVertexDef {
+  id: VertexId;
+  x: number;
+  y: number;
+  /** 이 꼭짓점에서 뻗은 바닷길 */
+  edges: EdgeId[];
+}
+
+/** 배를 놓을 수 있는 변. 땅에 닿은 바닷가 변은 땅 보드와 같은 ID(e…)이고 길도 놓을 수 있다. 바다 한가운데 변은 s… 다. */
+export interface SeaEdgeDef {
+  id: EdgeId;
+  a: VertexId;
+  b: VertexId;
+  /** 땅에 닿은 바닷가 변인지 */
+  coast: boolean;
+}
+
+/** 바다 칸 하나를 가리키는 ID (바다 칸 목록 순서대로 c1, c2 …). 해적선이 이 칸에 선다. */
+export type SeaCellId = string;
+
+/** 바다 칸에서 계산한 바닷길: 바다 칸마다 여섯 변이 모두 배 자리다. */
+export interface SeaNet {
+  cells: readonly SeaCell[];
+  edges: SeaEdgeDef[];
+  edgeMap: Record<EdgeId, SeaEdgeDef>;
+  vertexMap: Record<VertexId, SeaVertexDef>;
+  /** 바다 칸 ID → 그 칸 (축 좌표) */
+  cellMap: Record<SeaCellId, SeaCell>;
+  /** 바다 칸 ID → 그 칸의 여섯 변 (해적선이 막는 바닷길) */
+  cellEdges: Record<SeaCellId, EdgeId[]>;
+}
+
+/**
+ * 바다 칸들의 바닷길. 땅 보드와 같은 자리의 꼭짓점·변은 땅 보드의 ID 를 그대로 쓰고(바닷가),
+ * 새로 생긴 꼭짓점과 변은 위쪽 줄부터, 같은 줄은 왼쪽부터 w1·s1 … 로 번호를 매긴다.
+ */
+export function seaNet(land: BoardGeometry, cells: readonly SeaCell[]): SeaNet {
+  const landV = new Map(land.vertices.map((v) => [key(v), v.id]));
+  const edgeKey = (ka: string, kb: string) => (ka < kb ? `${ka}|${kb}` : `${kb}|${ka}`);
+  const landE = new Map(land.edges.map((e) => [edgeKey(key(land.vertexMap[e.a]), key(land.vertexMap[e.b])), e.id]));
+  const pts = new Map<string, { x: number; y: number }>();
+  const emap = new Map<string, { a: string; b: string }>();
+  for (const c of cells) {
+    const cs = cornersOf(c);
+    for (const p of cs) if (!pts.has(key(p))) pts.set(key(p), p);
+    for (let i = 0; i < 6; i++) {
+      const ka = key(cs[i]);
+      const kb = key(cs[(i + 1) % 6]);
+      const ek = edgeKey(ka, kb);
+      if (!emap.has(ek)) emap.set(ek, { a: ka, b: kb });
+    }
+  }
+  const byRow = (p: { x: number; y: number }, q: { x: number; y: number }) => Math.round(p.y * 100) - Math.round(q.y * 100) || p.x - q.x;
+  const vid = new Map(landV);
+  [...pts.keys()]
+    .filter((k) => !landV.has(k))
+    .sort((a, b) => byRow(pts.get(a)!, pts.get(b)!))
+    .forEach((k, i) => vid.set(k, `w${i + 1}`));
+  const mid = (e: { a: string; b: string }) => ({ x: (pts.get(e.a)!.x + pts.get(e.b)!.x) / 2, y: (pts.get(e.a)!.y + pts.get(e.b)!.y) / 2 });
+  const eid = new Map<string, EdgeId>();
+  [...emap.keys()]
+    .filter((k) => !landE.has(k))
+    .sort((a, b) => byRow(mid(emap.get(a)!), mid(emap.get(b)!)))
+    .forEach((k, i) => eid.set(k, `s${i + 1}`));
+  const edges: SeaEdgeDef[] = [...emap.entries()].map(([k, e]) => {
+    const landId = landE.get(k);
+    // 바닷가 변은 땅 보드와 양 끝 순서까지 같게 둔다.
+    if (landId) return { id: landId, a: land.edgeMap[landId].a, b: land.edgeMap[landId].b, coast: true };
+    return { id: eid.get(k)!, a: vid.get(e.a)!, b: vid.get(e.b)!, coast: false };
+  });
+  const vertexMap: Record<VertexId, SeaVertexDef> = {};
+  for (const [k, p] of pts) {
+    const id = vid.get(k)!;
+    const v = land.vertexMap[id];
+    vertexMap[id] = { id, x: v ? v.x : p.x, y: v ? v.y : p.y, edges: [] };
+  }
+  for (const e of edges) {
+    vertexMap[e.a].edges.push(e.id);
+    vertexMap[e.b].edges.push(e.id);
+  }
+  const idOfKey = (k: string) => landE.get(k) ?? eid.get(k)!;
+  const cellMap: Record<SeaCellId, SeaCell> = {};
+  const cellEdges: Record<SeaCellId, EdgeId[]> = {};
+  cells.forEach((c, i) => {
+    const cs = cornersOf(c).map(key);
+    cellMap[`c${i + 1}`] = c;
+    cellEdges[`c${i + 1}`] = cs.map((ka, k) => idOfKey(edgeKey(ka, cs[(k + 1) % 6])));
+  });
+  return { cells, edges, edgeMap: Object.fromEntries(edges.map((e) => [e.id, e])), vertexMap, cellMap, cellEdges };
+}
+
+/** 바다 칸 ID (바다 칸 목록에서의 순서). 목록에 없으면 null. */
+export function seaCellId(cells: readonly SeaCell[], c: SeaCell): SeaCellId | null {
+  const i = cells.findIndex((x) => x.q === c.q && x.r === c.r);
+  return i < 0 ? null : `c${i + 1}`;
+}
+
+// ───────────────────────── 섬 ─────────────────────────
+
+/** 작은 섬: 땅이 이 칸 수 이하인 섬. 섬 맵에서 시작 마을을 짓지 못하고, 사람마다 처음 마을을 지으면 새 섬 보너스를 받는다. */
+export const SMALL_ISLAND_MAX = 4;
+
+/** 맞닿은 땅끼리 묶은 섬 번호 (칸 ID → 섬 번호)와 섬마다 칸 수. 섬 번호는 타일 목록 순서로 처음 만난 섬부터 0, 1 … */
+function islandsOf(tiles: readonly TileDef[]): { of: Record<TileId, number>; sizes: number[] } {
+  const of: Record<TileId, number> = {};
+  const sizes: number[] = [];
+  const near = (a: TileDef, b: TileDef) => {
+    const dq = a.q - b.q;
+    const dr = a.r - b.r;
+    return (Math.abs(dq) + Math.abs(dr) + Math.abs(dq + dr)) / 2 === 1;
+  };
+  for (const t of tiles) {
+    if (of[t.id] !== undefined) continue;
+    const n = sizes.length;
+    sizes.push(0);
+    const stack = [t];
+    of[t.id] = n;
+    while (stack.length) {
+      const cur = stack.pop()!;
+      sizes[n] += 1;
+      for (const o of tiles) {
+        if (of[o.id] === undefined && near(cur, o)) {
+          of[o.id] = n;
+          stack.push(o);
+        }
+      }
+    }
+  }
+  return { of, sizes };
+}
+
+/**
+ * 한 게임의 보드: 타일 묶음과 거기서 계산한 꼭짓점·변. 게임마다 맵 모양과 땅 배치가 다를 수 있어 규칙 함수는 이 값을 받아 쓴다.
+ * 섬 맵처럼 배를 쓰는 맵이면 sea 에 바닷길이 있다 (없으면 null).
+ */
 export interface Board extends BoardGeometry {
   tiles: readonly TileDef[];
   tileMap: Readonly<Record<TileId, TileDef>>;
+  sea: SeaNet | null;
+  /** 칸 ID → 섬 번호 (맞닿은 땅끼리 한 섬) */
+  islandOf: Readonly<Record<TileId, number>>;
+  /** 섬마다 땅 칸 수 */
+  islandSizes: readonly number[];
 }
 
+/** 섬 맵에서 이 꼭짓점이 작은 섬에 있으면 그 섬 번호 (아니면 null). 섬끼리는 떨어져 있어 한 꼭짓점은 한 섬에만 닿는다. */
+export function smallIslandAt(board: Board, vertexId: VertexId): number | null {
+  if (!board.sea) return null;
+  const t = board.vertexMap[vertexId]?.tiles[0];
+  if (t === undefined) return null;
+  const n = board.islandOf[t];
+  return board.islandSizes[n] <= SMALL_ISLAND_MAX ? n : null;
+}
+
+const NO_SEA: readonly SeaCell[] = [];
 const boardCache = new Map<string, Board>();
 const boardByTiles = new WeakMap<readonly TileDef[], Board>();
 
-/** 타일 묶음의 보드. 같은 자리·같은 땅이면 한 번 계산한 값을 다시 쓴다 (게임 상태를 복사해도 다시 계산하지 않는다). */
-export function boardFor(tiles: readonly TileDef[]): Board {
+function sameSea(board: Board, sea: readonly SeaCell[]): boolean {
+  const cells = board.sea?.cells ?? NO_SEA;
+  if (cells === sea) return true;
+  return cells.length === sea.length && cells.every((c, i) => c.q === sea[i].q && c.r === sea[i].r);
+}
+
+/** 타일 묶음(과 바다 칸)의 보드. 같은 자리·같은 땅이면 한 번 계산한 값을 다시 쓴다 (게임 상태를 복사해도 다시 계산하지 않는다). */
+export function boardFor(tiles: readonly TileDef[], sea: readonly SeaCell[] = NO_SEA): Board {
   const hit = boardByTiles.get(tiles);
-  if (hit) return hit;
-  const sig = tiles.map((t) => `${t.id}:${t.q},${t.r}:${t.kind}`).join('|');
+  if (hit && sameSea(hit, sea)) return hit;
+  const sig = tiles.map((t) => `${t.id}:${t.q},${t.r}:${t.kind}`).join('|') + (sea.length ? `#${sea.map((c) => `${c.q},${c.r}`).join('|')}` : '');
   let board = boardCache.get(sig);
   if (!board) {
-    board = { ...boardGeometry(tiles), tiles, tileMap: Object.fromEntries(tiles.map((t) => [t.id, t])) };
+    const geo = boardGeometry(tiles);
+    const islands = islandsOf(tiles);
+    board = {
+      ...geo,
+      tiles,
+      tileMap: Object.fromEntries(tiles.map((t) => [t.id, t])),
+      sea: sea.length ? seaNet(geo, sea) : null,
+      islandOf: islands.of,
+      islandSizes: islands.sizes,
+    };
     if (boardCache.size > 64) boardCache.clear();
     boardCache.set(sig, board);
   }
@@ -142,9 +309,15 @@ export function boardFor(tiles: readonly TileDef[]): Board {
   return board;
 }
 
-/** 게임 상태(또는 화면 정보)에 실린 타일 묶음의 보드 */
-export function boardOf(s: { tiles: readonly TileDef[] }): Board {
-  return boardFor(s.tiles);
+/** 게임 상태(또는 화면 정보)에 실린 타일 묶음(과 바다 칸)의 보드 */
+export function boardOf(s: { tiles: readonly TileDef[]; sea?: readonly SeaCell[] }): Board {
+  return boardFor(s.tiles, s.sea ?? NO_SEA);
+}
+
+/** 바닷길 변의 이름 (바닷가 변은 땅 보드 이름, 바다 한가운데는 "바다") */
+export function seaEdgeLabel(board: Board, id: EdgeId): string {
+  if (board.edgeMap[id]) return edgeLabel(board, id);
+  return board.sea?.edgeMap[id] ? '바다' : id;
 }
 
 /** 표준 육각 보드 (황금 배치의 땅). 테스트와 실험실 장면에서 쓴다. 게임 규칙은 그 게임의 보드(boardOf)를 쓴다. */

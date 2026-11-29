@@ -1462,6 +1462,36 @@ h2 {
   fill: #e3cda4;
 }
 
+/* 금광 (섬 맵) */
+.flat-gold polygon {
+  fill: #e8c15a;
+}
+
+/* 해적선을 옮길 수 있는 바다 칸과 해적선 */
+.flat-sea-cell polygon {
+  fill: rgba(255, 255, 255, 0.06);
+  stroke: rgba(255, 255, 255, 0.25);
+  stroke-width: 0.04;
+  cursor: pointer;
+}
+
+.flat-sea-cell.flat-target polygon {
+  stroke: #ffe066;
+  stroke-width: 0.09;
+}
+
+.flat-sea-cell.flat-selected polygon {
+  stroke: #ffffff;
+  stroke-width: 0.11;
+}
+
+.flat-pirate-sail {
+  fill: #2a2a30;
+  stroke: #111;
+  stroke-width: 0.025;
+  stroke-linejoin: round;
+}
+
 .flat-hex.flat-target polygon {
   stroke: #ffe066;
   stroke-width: 0.09;
@@ -1568,6 +1598,58 @@ h2 {
   stroke-width: 0.12;
   stroke-linecap: round;
   pointer-events: none;
+}
+
+/* 섬 맵 2D 보드: 물 위 배 자리 빛은 길 자리보다 굵고, 배는 갈색 배 몸통에 플레이어 색 돛 */
+.flat-sea-hl {
+  stroke-width: 0.26;
+  opacity: 0.85;
+  animation: flat-lane-pulse 1.6s ease-in-out infinite;
+}
+
+@keyframes flat-lane-pulse {
+  50% {
+    opacity: 0.45;
+  }
+}
+
+/* 항로 뱃길: 그 사람 색으로 바닷물을 은은하게 물들인 넓은 띠 (배는 항로마다 한 척) */
+.flat-lane {
+  stroke-width: 0.22;
+  stroke-linecap: round;
+  stroke-opacity: 0.3;
+  pointer-events: none;
+}
+
+/* 섬 땅따먹기: 처음 닿은 사람 색으로 섬 칸을 옅게 물들이고 테두리를 두른다 */
+.flat-claim {
+  fill-opacity: 0.14;
+  stroke-width: 0.03;
+  stroke-opacity: 0.45;
+  pointer-events: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .flat-sea-hl {
+    animation: none;
+  }
+}
+
+.flat-ship {
+  pointer-events: none;
+}
+
+.flat-ship-hull {
+  fill: #8f6236;
+  stroke: #3a2a1f;
+  stroke-width: 0.025;
+  stroke-linejoin: round;
+}
+
+.flat-ship-sail {
+  stroke: #3a2a1f;
+  stroke-width: 0.025;
+  stroke-linejoin: round;
 }
 
 .flat-edge-sel {

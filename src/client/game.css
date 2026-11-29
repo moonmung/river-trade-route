@@ -533,6 +533,23 @@
   grid-template-columns: repeat(4, 78px);
 }
 
+/* 섬 맵은 [배] 버튼이 하나 더 있어 건설 버튼이 다섯 개다 */
+.build-bar-sea {
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+}
+
+.game-narrow .me-actions-sea {
+  grid-template-columns: repeat(7, minmax(0, 1fr));
+}
+
+.game-narrow .build-bar-sea {
+  grid-column: span 5;
+}
+
+.game-wide .build-bar-sea {
+  grid-template-columns: repeat(5, 78px);
+}
+
 .bb-slot {
   position: relative;
   display: flex;
@@ -1759,6 +1776,21 @@
 .pin-no {
   background-color: #c0392b;
   background-image: linear-gradient(180deg, rgba(255, 255, 255, 0.18), rgba(255, 255, 255, 0) 70%);
+}
+
+/* 바닷가 변에서 길 대신 배를 띄우는 단추 (섬 맵) */
+.pin-alt {
+  background-color: #2f7f8f;
+  background-image: linear-gradient(180deg, rgba(255, 255, 255, 0.2), rgba(255, 255, 255, 0) 70%);
+}
+
+.pin-alt.is-blocked {
+  background-color: #8a9aa6;
+  filter: saturate(0.4);
+}
+
+.pin-btn svg.pin-ship {
+  stroke-width: 2;
 }
 
 .pin-btn:hover {
@@ -5254,6 +5286,9 @@
     grid-template-columns: repeat(4, 66px);
     gap: 5px;
   }
+  .game-wide .build-bar-sea {
+    grid-template-columns: repeat(5, 66px);
+  }
   .game-wide .act-slot {
     width: 66px;
   }
@@ -5415,6 +5450,9 @@
   .game-wide .build-bar {
     grid-template-columns: repeat(4, 54px);
     gap: 4px;
+  }
+  .game-wide .build-bar-sea {
+    grid-template-columns: repeat(5, 54px);
   }
   .game-wide .act-slot {
     width: 54px;

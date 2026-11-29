@@ -15,6 +15,8 @@ import type {
   MapShape,
   Resource,
   Road,
+  SeaCell,
+  Ship,
   TileDef,
   TileId,
   TradeResponse,
@@ -43,11 +45,15 @@ export interface GamePlayerView {
   devCardCount: number;
   /** 쓴 기사 카드 수 */
   knightsPlayed: number;
-  /** 가장 길게 이어진 길 */
+  /** 가장 길게 이어진 교역로 (길과 배) */
   roadLength: number;
   villages: number;
   cities: number;
   roads: number;
+  /** 띄운 배 (섬 맵이 아니면 0) */
+  ships: number;
+  /** 새 섬 보너스를 받은 작은 섬 수 (섬 맵, 섬마다 2점이 score 에 들어 있다) */
+  islands: number;
 }
 
 /** 열린 교환 제안. 모두에게 제안하므로 내용과 응답은 모두에게 보인다 (종류별 보유량은 들어 있지 않다). */
@@ -93,6 +99,8 @@ export interface GameView {
   stealFrom: string[];
   /** 이 게임의 보드 칸 (맵 모양과 땅 배치) */
   tiles: TileDef[];
+  /** 배를 띄울 바다 칸 (섬 맵이 아니면 빈 목록) */
+  sea: SeaCell[];
   /** 은행에 남은 자원 카드 (자원마다, 무제한이면 null) */
   bank: Bundle | null;
   /** 게임을 시작할 때 은행에 둔 자원 카드 수 (자원마다, 무제한이면 null) */
@@ -104,6 +112,15 @@ export interface GameView {
   harbors: Harbor[];
   buildings: Building[];
   roads: Road[];
+  ships: Ship[];
+  /** 이번 턴에 배를 이미 옮겼는지 */
+  shipMoved: boolean;
+  /** 해적선이 선 바다 칸 ID (섬 맵, 없으면 null) */
+  pirate: string | null;
+  /** 금광에서 원하는 자원을 골라 받을 장수 (사람마다, 다 고르면 빠진다) */
+  goldPicks: Record<string, number>;
+  /** 작은 섬마다 처음 마을을 지은 사람 (섬 번호 → 플레이어, 예전 서버는 보내지 않는다) */
+  islandClaims?: Record<string, string>;
   devDeckCount: number;
   /** 개수 제한 없음: 길·마을·도시를 몇 개든 짓고 발전 카드도 떨어지지 않는다 */
   unlimited: boolean;
@@ -111,6 +128,10 @@ export interface GameView {
   diceMode: DiceMode;
   /** 7이 나오면 보유 한도보다 많이 든 사람이 절반을 버리는지 */
   sevenDiscard: boolean;
+  /** 최장 교역로 2점이 있는지 (예전 서버는 보내지 않는다: 없으면 있음) */
+  longestRoadAward?: boolean;
+  /** 최강 기사단 2점이 있는지 (예전 서버는 보내지 않는다: 없으면 있음) */
+  largestArmyAward?: boolean;
   /** 한 사람이 가질 수 있는 길·마을·도시 개수 (방장이 정한 값) */
   pieceLimits: PieceLimits;
   devPlayedThisTurn: boolean;
@@ -170,6 +191,10 @@ export interface RoomView {
   diceMode: DiceMode;
   /** 방장이 정한 7 버리기 (있음·없음) */
   sevenDiscard: boolean;
+  /** 방장이 정한 최장 교역로 달성 (있음·없음, 예전 서버는 보내지 않는다: 없으면 있음) */
+  longestRoadAward?: boolean;
+  /** 방장이 정한 최강 기사단 달성 (있음·없음, 예전 서버는 보내지 않는다: 없으면 있음) */
+  largestArmyAward?: boolean;
 }
 
 /** 방장이 대기실에서 바꾸는 규칙 (보낸 것만 바뀐다) */
@@ -188,6 +213,8 @@ export interface RoomSettingsPatch {
   unlimited?: boolean;
   diceMode?: DiceMode;
   sevenDiscard?: boolean;
+  longestRoadAward?: boolean;
+  largestArmyAward?: boolean;
 }
 
 export interface RoomPeek {

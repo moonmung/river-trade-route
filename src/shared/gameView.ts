@@ -26,6 +26,7 @@ export function filterEventFor(e: GameEvent, viewer: string): GameEvent {
       return detail && detail[viewer] ? { ...rest, detail: { [viewer]: { ...detail[viewer] } } } : rest;
     }
     case 'discard':
+    case 'gold_pick':
     case 'buy_dev': {
       if (e.player === viewer) return e;
       const { detail: _hidden, ...rest } = e;
@@ -69,6 +70,7 @@ export function buildGameView(g: GameState, viewer: string, clock: ClockInfo = {
     discards: { ...g.discards },
     stealFrom: [...g.stealFrom],
     tiles: g.tiles.map((t) => ({ ...t })),
+    sea: (g.sea ?? []).map((c) => ({ ...c })),
     bank: g.bank ? { ...g.bank } : null,
     bankSize: g.bankSize,
     robber: g.robber,
@@ -76,10 +78,17 @@ export function buildGameView(g: GameState, viewer: string, clock: ClockInfo = {
     harbors: g.harbors.map((h) => ({ ...h })),
     buildings: g.buildings.map((b) => ({ ...b })),
     roads: g.roads.map((r) => ({ ...r })),
+    ships: (g.ships ?? []).map((sh) => ({ ...sh })),
+    shipMoved: !!g.shipMoved,
+    pirate: g.pirate ?? null,
+    goldPicks: { ...(g.goldPicks ?? {}) },
+    islandClaims: { ...(g.islandClaims ?? {}) },
     devDeckCount: g.devDeck.length,
     unlimited: !!g.unlimited,
     diceMode: g.diceMode ?? 'random',
     sevenDiscard: g.sevenDiscard !== false,
+    longestRoadAward: g.longestRoadAward !== false,
+    largestArmyAward: g.largestArmyAward !== false,
     pieceLimits: { ...(g.pieceLimits ?? PIECE_LIMIT) },
     devPlayedThisTurn: g.devPlayedThisTurn,
     freeRoads: g.freeRoads,
@@ -92,10 +101,12 @@ export function buildGameView(g: GameState, viewer: string, clock: ClockInfo = {
       resourceTotal: bundleTotal(g.players[id].resources),
       devCardCount: g.players[id].devCards.length,
       knightsPlayed: g.players[id].knightsPlayed,
-      roadLength: longestRoadLength(boardOf(g), g.roads, g.buildings, id),
+      roadLength: longestRoadLength(boardOf(g), g.roads, g.buildings, id, g.ships ?? []),
       villages: pieceCount(g.buildings, g.roads, id, 'village'),
       cities: pieceCount(g.buildings, g.roads, id, 'city'),
       roads: pieceCount(g.buildings, g.roads, id, 'road'),
+      ships: pieceCount(g.buildings, g.roads, id, 'ship', g.ships ?? []),
+      islands: g.islandBonus?.[id]?.length ?? 0,
     })),
     myResources: me ? { ...me.resources } : emptyBundle(),
     myDevCards: me ? me.devCards.map((c) => ({ ...c })) : [],

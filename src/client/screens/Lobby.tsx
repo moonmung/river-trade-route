@@ -13,6 +13,7 @@ import { RulesSummary } from '../ui/RulesSummary';
 import { showToast } from '../ui/toast';
 import { NumberStepper, WinPointsStepper, saveWinPoints, turnSecondsLabel } from '../ui/WinPoints';
 import {
+  AWARD_POINTS,
   DEV_CARDS_MAX,
   DEV_CARDS_MIN,
   DEV_KIND_MAX,
@@ -30,7 +31,7 @@ import {
   type PieceLimits,
 } from '../../shared/constants';
 import type { DevKind, PieceKind } from '../../shared/types';
-import { MAP_ARRANGES, MAP_ARRANGE_LABEL, MAP_SHAPES, MAP_SHAPE_LABEL, mapTileCount, maxPlayersFor } from '../../shared/maps';
+import { MAP_ARRANGES, MAP_ARRANGE_LABEL, MAP_SHAPES, MAP_SHAPE_LABEL, mapHasShips, mapTileCount, maxPlayersFor } from '../../shared/maps';
 import type { MapArrange, MapShape } from '../../shared/types';
 import { MapPreview } from '../ui/MapPreview';
 import { DICE_MODE_LABEL, type DiceMode } from '../../shared/fairDice';
@@ -41,11 +42,16 @@ function devDeckText(mix: DevMix): string {
   return (Object.keys(mix) as DevKind[]).map((k) => `${DEV_LABEL[k]} ${mix[k]}`).join(' · ');
 }
 
-const PIECE_KINDS: PieceKind[] = ['road', 'village', 'city'];
+/** 방장이 개수를 정하는 조각: 길·마을·도시, 배를 띄우는 맵(섬)이면 배까지 */
+function pieceKinds(shape: MapShape): PieceKind[] {
+  return mapHasShips(shape) ? ['road', 'village', 'city', 'ship'] : ['road', 'village', 'city'];
+}
 
-/** 길·마을·도시 개수: "길 15 · 마을 5 · 도시 4" */
-function pieceLimitText(l: PieceLimits): string {
-  return PIECE_KINDS.map((k) => `${PIECE_LABEL[k]} ${l[k]}`).join(' · ');
+/** 길·마을·도시(·배) 개수: "길 15 · 마을 5 · 도시 4" */
+function pieceLimitText(l: PieceLimits, shape: MapShape): string {
+  return pieceKinds(shape)
+    .map((k) => `${PIECE_LABEL[k]} ${l[k]}`)
+    .join(' · ');
 }
 
 /** 작은 조절 칸 하나: 이름 [−] 값 [+] (대기실 규칙의 종류별 개수) */
@@ -217,6 +223,29 @@ function NameEditor({ view }: { view: RoomView }) {
   );
 }
 
+/** 방장이 켜고 끄는 달성 점수 두 가지 (예전 서버가 값을 보내지 않으면 있음) */
+const AWARD_RULES = [
+  {
+    key: 'longestRoadAward',
+    label: '최장 교역로',
+    on: `있음 (가장 긴 길에 ${AWARD_POINTS}점)`,
+    hint: `없음으로 하면 길을 가장 길게 이어도 ${AWARD_POINTS}점을 받지 않습니다`,
+  },
+  {
+    key: 'largestArmyAward',
+    label: '최강 기사단',
+    on: `있음 (기사를 가장 많이 쓰면 ${AWARD_POINTS}점)`,
+    hint: `없음으로 하면 기사 카드를 가장 많이 써도 ${AWARD_POINTS}점을 받지 않습니다 (기사 카드는 그대로 씁니다)`,
+  },
+] as const;
+
+/** 대기실 규칙 설명에 붙이는 달성 점수 한 줄 (둘 다 있으면 기본 규칙이라 말하지 않는다) */
+function awardsText(road: boolean, army: boolean): string {
+  if (road && army) return '';
+  if (!road && !army) return '최장 교역로와 최강 기사단 점수는 없습니다. ';
+  return road ? '최강 기사단 점수는 없습니다. ' : '최장 교역로 점수는 없습니다. ';
+}
+
 export function Lobby({ view }: { view: RoomView }) {
   const info = useServerInfo();
   const [chosen, setChosen] = useState<string | null>(null);
@@ -352,6 +381,34 @@ export function Lobby({ view }: { view: RoomView }) {
               )}
             </div>
             )}
+            {AWARD_RULES.map((a) => {
+              const on = view[a.key] !== false;
+              return (
+                <div className="rule-row" key={a.key}>
+                  <span className="rule-name" title={a.hint}>
+                    {a.label}
+                  </span>
+                  {isHost ? (
+                    <select
+                      className="rule-select"
+                      value={on ? 'on' : 'off'}
+                      aria-label={`${a.label} 점수`}
+                      onChange={async (e) => {
+                        const res = await client.setSettings({ [a.key]: e.target.value === 'on' });
+                        if (!res.ok) showToast(res.error, 'error');
+                      }}
+                    >
+                      <option value="on">{a.on}</option>
+                      <option value="off">없음 (점수 없음)</option>
+                    </select>
+                  ) : (
+                    <div className="wp-fixed">
+                      <b>{on ? '있음' : '없음'}</b>
+                    </div>
+                  )}
+                </div>
+              );
+            })}
             <div className="rule-row">
               <span className="rule-name" title="은행에 자원마다 두는 카드 수. 다 떨어지면 그 자원은 받을 수 없습니다">
                 자원 카드
@@ -460,7 +517,7 @@ export function Lobby({ view }: { view: RoomView }) {
                     if (!res.ok) showToast(res.error, 'error');
                   }}
                 >
-                  <option value="on">있음 ({pieceLimitText(view.pieceLimits)}, 발전 카드 소진)</option>
+                  <option value="on">있음 ({pieceLimitText(view.pieceLimits, view.map.shape)}, 발전 카드 소진)</option>
                   <option value="off">없음 (몇 개든 짓기, 발전 카드 무한)</option>
                 </select>
               ) : (
@@ -471,12 +528,15 @@ export function Lobby({ view }: { view: RoomView }) {
             </div>
             {!view.unlimited && (
               <div className="rule-row rule-row-minis">
-                <span className="rule-name" title="한 사람이 가질 수 있는 개수 (길 5~40, 마을 2~15, 도시 1~12)">
-                  길·마을·도시 개수
+                <span
+                  className="rule-name"
+                  title={`한 사람이 가질 수 있는 개수 (길 5~40, 마을 2~15, 도시 1~12${mapHasShips(view.map.shape) ? ', 배 5~40' : ''})`}
+                >
+                  {mapHasShips(view.map.shape) ? '길·마을·도시·배 개수' : '길·마을·도시 개수'}
                 </span>
                 {isHost ? (
                   <div className="rule-minis">
-                    {PIECE_KINDS.map((k) => (
+                    {pieceKinds(view.map.shape).map((k) => (
                       <MiniStepper
                         key={k}
                         name={PIECE_LABEL[k]}
@@ -492,7 +552,7 @@ export function Lobby({ view }: { view: RoomView }) {
                     ))}
                   </div>
                 ) : (
-                  <div className="wp-fixed">{pieceLimitText(view.pieceLimits)}</div>
+                  <div className="wp-fixed">{pieceLimitText(view.pieceLimits, view.map.shape)}</div>
                 )}
               </div>
             )}
@@ -576,6 +636,9 @@ export function Lobby({ view }: { view: RoomView }) {
                 ? '황금 배치는 땅, 숫자 패, 교역로가 정해져 있어 매판 같은 보드로 합니다. 자원마다 나올 확률이 고르게 나뉘도록 짜 두었습니다.'
                 : '섞기는 게임을 시작할 때마다 땅과 숫자 패, 교역로 자원을 새로 섞습니다. 광장 자리만 그대로입니다.'}
               {view.map.shape === 'big' ? ' 대형 맵은 가운데가 바다라 교역로 10곳이 모두 그 둘레에 있고 8명까지 함께 할 수 있습니다.' : ''}
+              {view.map.shape === 'islands'
+                ? ' 섬 맵은 바다에 큰 섬 셋과 작은 섬 넷이 흩어져 있어서 다른 섬으로는 배(목재 1·양모 1)를 이어 띄워 건너갑니다. 시작 마을은 큰 섬에만 짓고 바닷가 시작 마을에는 길 대신 배를 붙여도 됩니다. 작은 섬에 처음 마을을 지으면 섬마다 2점을 더 받고, 작은 섬 둘의 금광에서는 원하는 자원을 골라 받습니다. 7이나 기사 카드로 기사단 동상 대신 해적선을 옮겨 그 둘레 배를 묶고 배 주인에게서 자원을 빼앗을 수 있습니다. 승리 점수는 기본 14점입니다.'
+                : ''}
             </p>
           </div>
           <p className="muted small">
@@ -583,9 +646,10 @@ export function Lobby({ view }: { view: RoomView }) {
             {sevenDiscard
               ? `7이 나오면 자원이 ${view.handLimit}장보다 많은 사람이 절반을 버립니다.`
               : '7이 나와도 자원을 버리지 않고 동상 옮기기와 빼앗기만 합니다.'}{' '}
+            {awardsText(view.longestRoadAward !== false, view.largestArmyAward !== false)}
             {view.turnSeconds > 0 ? `한 차례 ${turnSecondsLabel(view.turnSeconds)} 안에 끝내지 못하면 자동으로 진행합니다.` : '차례 시간 제한이 없습니다.'}{' '}
             은행에는 자원마다 {view.resourceCards}장이 있고 다 떨어진 자원은 생산과 교환으로 받을 수 없습니다. 발전 카드 {view.devCards}장은{' '}
-            {devDeckText(view.devMix)}입니다.{view.unlimited ? '' : ` 한 사람이 ${pieceLimitText(view.pieceLimits)}개까지 짓습니다.`}
+            {devDeckText(view.devMix)}입니다.{view.unlimited ? '' : ` 한 사람이 ${pieceLimitText(view.pieceLimits, view.map.shape)}개까지 짓습니다.`}
             {view.unlimited
               ? ' 개수 제한이 없어서 길·마을·도시를 몇 개든 지을 수 있고, 발전 카드는 이 비율대로 무작위로 뽑혀 떨어지지 않습니다.'
               : ''}

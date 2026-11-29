@@ -128,8 +128,31 @@ function reviveRoom(raw: unknown): Room | null {
     if (!('fairDice' in game)) game.fairDice = null;
     // 7 버리기를 끌 수 있기 전에 저장한 게임은 늘 버렸다.
     if (!('sevenDiscard' in game)) game.sevenDiscard = true;
+    // 최장 교역로·최강 기사단을 끌 수 있기 전에 저장한 게임에는 둘 다 있었다.
+    if (!('longestRoadAward' in game)) game.longestRoadAward = true;
+    if (!('largestArmyAward' in game)) game.largestArmyAward = true;
     // 길·마을·도시 개수를 정할 수 있기 전에 저장한 게임은 기본 개수였다.
     if (!('pieceLimits' in game)) game.pieceLimits = { ...PIECE_LIMIT };
+    // 배 개수가 생기기 전에 저장한 개수에는 배가 없다.
+    else if (isObj(game.pieceLimits) && !('ship' in game.pieceLimits)) game.pieceLimits.ship = PIECE_LIMIT.ship;
+    // 배(섬 맵)가 생기기 전에 저장한 게임에는 바다도 배도 없었다.
+    if (!('sea' in game)) game.sea = [];
+    if (!('ships' in game)) game.ships = [];
+    if (!('shipMoved' in game)) game.shipMoved = false;
+    // 해적선·새 섬 보너스·금광이 생기기 전에 저장한 게임에는 셋 다 없었다.
+    if (!('pirate' in game)) game.pirate = null;
+    if (!('islandBonus' in game)) game.islandBonus = {};
+    // 섬을 먼저 차지한 사람을 적기 전에 저장한 게임은 보너스를 받은 사람 중 자리 순서가 앞선 사람으로 본다.
+    if (!('islandClaims' in game)) {
+      const claims: Record<string, string> = {};
+      const bonus = isObj(game.islandBonus) ? game.islandBonus : {};
+      for (const id of game.order) {
+        const list = typeof id === 'string' ? bonus[id] : null;
+        if (typeof id === 'string' && Array.isArray(list)) for (const island of list) claims[String(island)] ??= id;
+      }
+      game.islandClaims = claims;
+    }
+    if (!('goldPicks' in game)) game.goldPicks = {};
     const keys = requiredGameKeys();
     if (keys && keys.some((k) => !(k in game))) return null;
     const ids = new Set(players.map((p) => p.id));
@@ -155,6 +178,8 @@ function reviveRoom(raw: unknown): Room | null {
     devCards: normalizeDevCards(raw.devCards) ?? base.devCards,
     unlimited: raw.unlimited === true,
     sevenDiscard: raw.sevenDiscard !== false,
+    longestRoadAward: raw.longestRoadAward !== false,
+    largestArmyAward: raw.largestArmyAward !== false,
     pieceLimits: normalizePieceLimits(raw.pieceLimits) ?? { ...PIECE_LIMIT },
     devMix: normalizeDevMix(raw.devMix),
     diceMode: normalizeDiceMode(raw.diceMode) ?? base.diceMode,

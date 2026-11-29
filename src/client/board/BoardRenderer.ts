@@ -5,14 +5,15 @@
 // - 카메라 조작, 크기 변경, 상태 변경, 짧은 연출 중에만 다시 그린다 (정지 화면은 마지막 프레임 유지)
 // - 만화 음영 재질과 수채화 후처리(먹선·종이 결·물감 얼룩)로 손으로 그린 삽화처럼 보이게 한다 (paint.ts)
 import * as THREE from 'three';
-import { boardGeometry, innerCoastEdges, type BoardGeometry, type EdgeDef } from '../../shared/board';
+import { boardGeometry, innerCoastEdges, seaNet, type BoardGeometry, type EdgeDef, type SeaNet } from '../../shared/board';
 import { MapControls } from 'three/addons/controls/MapControls.js';
 import { RESOURCES, RESOURCE_LABEL, numberPips } from '../../shared/constants';
 import { longestRoadPath } from '../../shared/rules';
-import type { Bundle, Harbor, Resource, TileDef, TileKind } from '../../shared/types';
+import type { Bundle, Harbor, Resource, SeaCell, TileDef, TileKind } from '../../shared/types';
 import { GOODS_VARIANT, ROAD_DECK_TOP, SOLDIER_REACH, SOLDIER_SHOULDER, buildChunkyFence, type PropKey } from './art/builders';
 import { PARADE_LOWER_MS, paradeTiming, type ParadeTiming } from './parade';
 import { harborLegs } from './harborTrade';
+import { shipRoutes, type FleetRoute } from './fleet';
 import type { VictoryPlan, VictoryStep } from './victory';
 import { loadArtLibrary, type ArtLibrary, type ArtReport, type GroundTextureKey, type LoadProgress } from './assets';
 import {
@@ -66,11 +67,24 @@ export interface BoardRoadView {
   colorIndex: number;
 }
 
+/** 바다 위의 배 (섬 맵): 길과 같은 꼴이다 */
+export type BoardShipView = BoardRoadView;
+
 export interface BoardState {
   buildings: BoardBuildingView[];
   roads: BoardRoadView[];
-  /** 빛낼 꼭짓점·변·칸 (시작 배치·건설 모드에서 지을 수 있는 자리, 기사단 동상을 옮길 수 있는 칸) */
-  highlights: { vertices: string[]; edges: string[]; tiles?: string[]; kind: HighlightKind } | null;
+  /** 바다 위의 배 (섬 맵) */
+  ships?: BoardShipView[];
+  /** 옮기려고 고른 내 배가 떠 있는 변 (그 배를 들어 올린 듯이 빛낸다) */
+  movingShip?: string | null;
+  /** 해적선이 선 바다 칸 ID (섬 맵, 없으면 그리지 않는다) */
+  pirate?: string | null;
+  /**
+   * 빛낼 꼭짓점·변·칸 (시작 배치·건설 모드에서 지을 수 있는 자리, 기사단 동상을 옮길 수 있는 칸).
+   * shipEdges 는 배를 띄우거나 옮겨 댈 수 있는 바닷길로, 물 위 배 자리에 빛을 그린다. seaCells 는 해적선을 옮길 수 있는 바다 칸이다.
+   * seaChart 는 배가 앞으로 갈 수 있는 빈 바닷길 전체로, 물 위에 흰 해도 점을 찍는다.
+   */
+  highlights: { vertices: string[]; edges: string[]; shipEdges?: string[]; tiles?: string[]; seaCells?: string[]; seaChart?: string[]; kind: HighlightKind } | null;
   selected: BoardSelection | null;
   /** 칸마다 놓인 숫자 패 (2~12). 없으면 숫자 패를 그리지 않는다. */
   numbers?: Record<string, number>;
@@ -82,6 +96,8 @@ export interface BoardState {
   hints?: { vertices: string[]; edges: string[] } | null;
   /** 금빛으로 따라 그릴 길 (마우스를 올린 길 주인의 가장 긴 교역로) */
   trace?: string[] | null;
+  /** 섬 땅따먹기 (섬 맵): 작은 섬마다 처음 마을을 지은 사람. 그 섬 둘레를 그 사람 색으로 두르고 칸을 옅게 물들인다. */
+  claims?: { tiles: string[]; colorIndex: number }[] | null;
 }
 
 export interface Insets {
@@ -93,6 +109,8 @@ export interface Insets {
 
 export interface BoardOptions {
   tiles: readonly TileDef[];
+  /** 배를 띄울 바다 칸 (섬 맵). 없으면 바닷길도 배도 없다. */
+  sea?: readonly SeaCell[];
   playerColors: readonly string[];
   ownerMarkup: (colorIndex: number) => string;
   /** 자리를 눌렀다. alt: Alt 키를 누른 채 눌렀다 (핑 찍기) */
@@ -156,7 +174,13 @@ const TRADER_CITY_STOP = 0.42;
 const TRADER_FOOT = PLATFORM_TOP + 0.004 + ROAD_DECK_TOP;
 /** 길 위에서 오른쪽으로 비켜 걷는 거리 (마주 오는 사람과 엇갈린다) */
 const TRADER_KEEP_RIGHT = 0.042;
-type BoardPieceKind = 'village' | 'city' | 'road' | 'joint';
+type BoardPieceKind = 'village' | 'city' | 'road' | 'joint' | 'ship';
+/**
+ * 플레이어의 배 (섬 맵): 해상 교역 배와 같은 돛배를 조금 크게, 물 위에 띄운다. 길이 약 0.9 로 변(1.32)의 3분의 2쯤이다.
+ * 바닷가 변의 배는 땅에 얹히지 않게 물가 너머 바다 쪽으로 비켜 띄운다.
+ */
+const FLEET_SCALE = 0.9;
+const FLEET_Y = 0.02;
 /** 해상 교역 배: 한꺼번에 뜰 수 있는 수, 크기(길이 약 0.55), 연출 길이(들어옴 → 짐 주고받기 → 떠남) */
 const SHIP_MAX = 4;
 const SHIP_SCALE = 0.55;
@@ -174,10 +198,16 @@ const VICTORY_FADE_MS = 600;
  * 그 사람의 길이 카메라보다 앞서 금빛으로 물드는 거리
  */
 const STREET_EYE = PLATFORM_TOP + ROAD_DECK_TOP + 0.11;
-const STREET_FOV = 54;
+const STREET_FOV = 58;
 const STREET_FAR_FOV = 9;
 const STREET_SPEED = 2.6;
 const STREET_LEAD = 0.8;
+/**
+ * 건물 앞에 멈춰 올려다보는 거리 (변 하나는 1.32). 건물로 곧게 들어가는 마지막 길 위에 서야 옆 칸의 바위·나무가
+ * 건물을 가리지 않으므로 변 길이보다 조금 짧게 두고, 대신 시야각(STREET_FOV)을 넓혀 건물 둘레까지 여유 있게 담는다.
+ */
+const STOP_VILLAGE = 1.2;
+const STOP_CITY = 1.26;
 /** 가마 하나에서 동시에 피어오르는 연기 공 수 */
 const SMOKE_PUFFS = 5;
 /** 바람·양·연기만 움직일 때 프레임 간격 (약 30fps) */
@@ -226,9 +256,11 @@ const GROUND_FALLBACK: Record<TileKind | 'dirt' | 'sand', string> = {
   brick: '#c98a5c',
   stone: '#bdb9ae',
   plaza: '#cfc0a2',
+  gold: '#e3bd4f',
   dirt: '#b99e72',
   sand: '#dcc595',
 };
+/** 금광은 채석장 바닥 그림에 금빛을 곱해 칠한다 */
 const TILE_GROUND: Record<TileKind, GroundTextureKey> = {
   wood: 'ground_forest',
   grain: 'ground_field',
@@ -236,7 +268,10 @@ const TILE_GROUND: Record<TileKind, GroundTextureKey> = {
   brick: 'ground_clay',
   stone: 'ground_quarry',
   plaza: 'ground_cobble',
+  gold: 'ground_quarry',
 };
+/** 그림 위에 곱하는 색 (금광만 금빛, 나머지는 그림 그대로) */
+const TILE_TINT: Partial<Record<TileKind, string>> = { gold: '#ffcf4d' };
 /** 타일 옆면(둑) 색: 길보다 한 뼘 높은 풀·흙 둑처럼 보이게 지형마다 흙빛을 다르게 한다. */
 const TILE_SIDE: Record<TileKind, string> = {
   wood: '#4a5a2f',
@@ -245,6 +280,7 @@ const TILE_SIDE: Record<TileKind, string> = {
   brick: '#93593b',
   stone: '#857f72',
   plaza: '#9d8a6a',
+  gold: '#9b7a2a',
 };
 /**
  * 빈 변의 샛길: 타일 사이 흙 땅(틈 폭 약 0.31) 한가운데로 난 희끄무레한 오솔길.
@@ -283,6 +319,30 @@ function beachHeight(o: number): number {
 }
 /** 모래밭이 물과 만나는 줄 (물가): beachHeight 가 0 이 되는 거리 (평평한 시작 구간보다 바깥이다) */
 const WATERLINE = LAND_MARGIN + (BEACH_OUT - LAND_MARGIN) * (1 - Math.sqrt(1 - BEACH_HIGH / (BEACH_HIGH - BEACH_LOW)));
+/**
+ * 항로 뱃길 (섬 맵): 배를 띄운 변마다 그 사람 색을 가장자리로 갈수록 옅어지게 깔아 그 물길만 바다 빛이 은은하게 바뀐다.
+ * 띠는 양 끝을 LANE_EXT 만큼 늘이고 끝으로 갈수록 흐려지게 해서 이웃 변의 띠와 겹치는 꼭짓점에서도 진해지지 않고 이어진다.
+ * 바닷가 꼭짓점은 모래밭에 걸리지 않게 물가 너머 바다 쪽으로 LANE_PUSH 만큼 밀어 잇는다.
+ */
+const LANE_PUSH = WATERLINE + 0.16;
+const LANE_Y = 0.012;
+const LANE_W = 0.8;
+const LANE_EXT = 0.16;
+const LANE_OPACITY = 0.5;
+/** 배를 띄우거나 옮겨 댈 수 있는 바닷길 빛 띠의 폭 */
+const LANE_HINT_W = 0.8;
+/** 배 버튼에 마우스를 올리면 바닷길마다 찍는 해도 점 (변 하나에 이 비율 자리마다) */
+const CHART_DOTS = [0.2, 0.4, 0.6, 0.8];
+/** 뱃길 띠에 섞는 물빛: 사람 색을 이쪽으로 조금 풀어 바다 위에서 튀지 않게 한다 */
+const SEA_TINT = new THREE.Color('#8ccad0');
+/** 항로마다 한 척이 오가는 빠르기(초당 거리)와 양 끝에서 쉬는 시간(초) */
+const FLEET_SPEED = 0.3;
+const FLEET_REST = 1.8;
+/** 섬 땅따먹기 띠: 섬 둘레에서 떨어진 안쪽·바깥쪽 거리, 칸을 물들이는 옅기 */
+const CLAIM_IN = 0.03;
+const CLAIM_OUT = 0.16;
+const CLAIM_LINE = 0.75;
+const CLAIM_WASH = 0.2;
 /** 흙 땅 윗면이 바닷가 쪽에서 모래로 바뀌는 폭 (흙 땅 끝에서 안쪽으로). 잡음으로 경계를 흐트러뜨린다. */
 const SHORE_SAND = 0.14;
 /** 물가에서 이만큼 나가면 깊은 물(장면 배경색)이 된다 */
@@ -370,6 +430,29 @@ function offsetLoop(c: CoastLoop, d: number): Pt[] {
   });
 }
 
+/** 점이 닫힌 꺾은선 안에 있는지 (가로 반직선이 선을 몇 번 건너는지 센다) */
+function insideLoop(p: Pt, pts: readonly Pt[]): boolean {
+  let inside = false;
+  for (let i = 0, j = pts.length - 1; i < pts.length; j = i++) {
+    const a = pts[i];
+    const b = pts[j];
+    if (a.z > p.z !== b.z > p.z && p.x < ((b.x - a.x) * (p.z - a.z)) / (b.z - a.z) + a.x) inside = !inside;
+  }
+  return inside;
+}
+
+/**
+ * 바닷가 고리가 물을 둘러싼 고리(가운데 바다·호수 둘레)인지: 첫 변 가운데에서 바다 쪽으로 조금 나간 점이 고리 안에 있으면 그렇다.
+ * 섬 둘레 고리는 바다가 바깥에 있다.
+ */
+function isWaterInside(c: CoastLoop): boolean {
+  if (c.pts.length < 3) return false;
+  const a = c.pts[0];
+  const b = c.pts[1];
+  const n = c.normals[0];
+  return insideLoop({ x: (a.x + b.x) / 2 + n.x * 0.3, z: (a.z + b.z) / 2 + n.z * 0.3 }, c.pts);
+}
+
 /** 꺾인 선을 부드럽게 다듬는다 (모서리 깎기를 여러 번) */
 function chaikin(pts: Pt[], iterations: number): Pt[] {
   let cur = pts;
@@ -395,6 +478,15 @@ function smoothOpen(pts: THREE.Vector3[], iterations: number): THREE.Vector3[] {
     cur = next;
   }
   return cur;
+}
+
+/** 항로 하나를 오가는 배: 지나는 점(뱃길 꼭짓점), 첫 점부터 점마다 쌓인 거리, 전체 길이, 배마다 다른 박자 */
+interface FleetTrip {
+  route: FleetRoute;
+  pts: THREE.Vector3[];
+  cum: number[];
+  total: number;
+  phase: number;
 }
 
 interface Anim {
@@ -589,8 +681,6 @@ interface VictoryRun {
   street: boolean;
   /** 빛이 닿은 때 (조각 키 → 연출 시작부터 ms) */
   lit: Map<string, number>;
-  /** 마을·도시가 톡 부푼 때 */
-  bumps: Map<string, number>;
   /** 이미 터뜨린 단계 수 */
   fired: number;
   finale: boolean;
@@ -621,6 +711,31 @@ function glowTexture(): THREE.DataTexture {
     }
   }
   const tex = new THREE.DataTexture(data, n, n, THREE.RGBAFormat);
+  tex.magFilter = THREE.LinearFilter;
+  tex.minFilter = THREE.LinearFilter;
+  tex.colorSpace = THREE.NoColorSpace;
+  tex.needsUpdate = true;
+  return tex;
+}
+
+/**
+ * 뱃길 띠 무늬: 흰색에 투명도만 담는다. 폭 방향(v)은 가운데가 진하고 가장자리로 갈수록 옅어지며,
+ * 길이 방향(u)은 양 끝 LANE_FADE 만큼에서 흐려져 이웃 띠와 겹쳐도 이음매가 진해지지 않는다.
+ */
+function laneTexture(): THREE.DataTexture {
+  const w = 64;
+  const h = 32;
+  const fade = 0.2;
+  const data = new Uint8Array(w * h * 4);
+  for (let y = 0; y < h; y++) {
+    const across = smoothstep(0, 1, 1 - Math.abs(((y + 0.5) / h) * 2 - 1));
+    for (let x = 0; x < w; x++) {
+      const u = (x + 0.5) / w;
+      const along = smoothstep(0, fade, u) * smoothstep(0, fade, 1 - u);
+      data.set([255, 255, 255, Math.round(across * along * 255)], (y * w + x) * 4);
+    }
+  }
+  const tex = new THREE.DataTexture(data, w, h, THREE.RGBAFormat);
   tex.magFilter = THREE.LinearFilter;
   tex.minFilter = THREE.LinearFilter;
   tex.colorSpace = THREE.NoColorSpace;
@@ -785,6 +900,31 @@ export class BoardRenderer {
   private highlightRing: THREE.InstancedMesh | null = null;
   private highlightFill: THREE.InstancedMesh | null = null;
   private readonly geo: BoardGeometry;
+  /** 배가 다니는 바닷길 (섬 맵이 아니면 null) */
+  private readonly net: SeaNet | null;
+  /** 배 자리 빛: 물 위 알약 고리와 그 안을 옅게 채운 빛 (바닷가 변까지 포함해 바닷길 변마다 하나) */
+  private seaMark: THREE.InstancedMesh | null = null;
+  private seaFill: THREE.InstancedMesh | null = null;
+  /** 항로 뱃길: 배가 떠 있는 변마다 그 사람 색으로 은은하게 물든 바닷물 띠 */
+  private laneBand: THREE.InstancedMesh | null = null;
+  /** 배 버튼 미리 보기·배 건설 중: 배가 갈 수 있는 바닷길마다 찍는 해도 점 */
+  private seaChart: THREE.InstancedMesh | null = null;
+  /** 배를 띄우거나 옮겨 댈 수 있는 바닷길: 뱃길 모양 빛 띠가 숨 쉬듯 밝아졌다 어두워진다 */
+  private laneHint: THREE.InstancedMesh | null = null;
+  /** 항로마다 오가는 배 한 척: 지나는 점(뱃길 꼭짓점)과 점까지 쌓인 거리 */
+  private fleet: FleetTrip[] = [];
+  /** 섬 땅따먹기 띠와 물들인 칸 */
+  private claimMeshes: THREE.Mesh[] = [];
+  private claimKey = '';
+  private claimsSeeded = false;
+  /** 바닷가 고리 (땅을 지을 때 한 번 잰다) */
+  private coasts: CoastLoop[] = [];
+  /** 해적선을 옮길 수 있는 바다 칸의 육각 고리 (바다 칸마다 하나) */
+  private seaCellRing: THREE.InstancedMesh | null = null;
+  /** 해적선: 검은 돛을 단 큰 돛배 한 척 (부품마다 인스턴스 하나) */
+  private pirateParts: { mesh: THREE.InstancedMesh; tint: boolean }[] = [];
+  /** 해적선이 지금 그려진 자리 (옮기면 여기서 새 칸으로 미끄러져 간다) */
+  private pirateAt: { cell: string; pos: THREE.Vector3 } | null = null;
   private pieceParts: { mesh: THREE.InstancedMesh; tint: boolean; kind: BoardPieceKind }[] = [];
   private pieceShadow: THREE.InstancedMesh | null = null;
   private knownPieces = new Set<string>();
@@ -898,6 +1038,7 @@ export class BoardRenderer {
   ) {
     this.metrics = boardMetrics(options.tiles);
     this.geo = boardGeometry(options.tiles);
+    this.net = options.sea?.length ? seaNet(this.geo, options.sea) : null;
     this.tileById = new Map(options.tiles.map((t) => [t.id, t]));
     // 잠긴 칸 무채색은 모든 재질이 함께 보는 값이라, 새 보드를 열 때 지난 보드의 잠금을 지운다.
     paintLock.apothem.value = LOCK_APOTHEM;
@@ -1131,6 +1272,8 @@ export class BoardRenderer {
     const dt = Math.min(0.1, Math.max(0, (ambientNow - this.lastTraderTime) / 1000));
     this.lastTraderTime = ambientNow;
     if (this.motion && this.traders.length) this.updateTraders(dt);
+    if (this.motion && this.fleet.length) this.updateFleet(now);
+    if (this.motion && this.laneHint?.count) (this.laneHint.material as THREE.MeshBasicMaterial).opacity = 0.4 + 0.35 * (0.5 + 0.5 * Math.sin(t * 3.2));
     if (this.motion && this.hintDots && (this.hintDots.count || this.hintRings?.count)) {
       const pulse = 0.5 + 0.35 * (0.5 + 0.5 * Math.sin(t * 2.6));
       (this.hintDots.material as THREE.MeshBasicMaterial).opacity = pulse;
@@ -1415,8 +1558,9 @@ export class BoardRenderer {
       this.requestRender();
       return;
     }
-    const key = sel.kind === 'vertex' ? `b:${sel.id}` : `r:${sel.id}`;
-    const exists = sel.kind === 'vertex' ? this.state.buildings.some((b) => b.vertexId === sel.id) : this.state.roads.some((r) => r.edgeId === sel.id);
+    const ship = sel.kind === 'edge' && this.shipOn(sel.id);
+    const key = sel.kind === 'vertex' ? `b:${sel.id}` : ship ? `s:${sel.id}` : `r:${sel.id}`;
+    const exists = sel.kind === 'vertex' ? this.state.buildings.some((b) => b.vertexId === sel.id) : ship || this.state.roads.some((r) => r.edgeId === sel.id);
     if (!exists || this.growing.has(key)) return;
     this.addAnim({
       duration: 420,
@@ -1493,18 +1637,27 @@ export class BoardRenderer {
     // 보드 바깥은 무늬 없는 물이다. 장면 배경색(WATER_COLOR)이 그 역할을 하므로 따로 그리지 않는다.
 
     // 땅: 바깥 타일 둘레(바닷가 변)를 따라 조금 넓힌 흙 땅. 타일 사이 틈은 흙 땅 위로 샛길이 나고, 둘레는 모래밭과 얕은 물로 이어진다.
-    // 바닷가 고리: 첫 고리가 바깥 둘레이고, 대형 맵처럼 가운데가 바다인 판은 그 바다 둘레 고리가 더 있다.
+    // 바닷가 고리: 섬마다 바깥 둘레 고리가 하나씩 있고, 대형 맵처럼 가운데가 바다이거나 호수가 있는 판은 그 물 둘레 고리가 더 있다.
     const coasts = this.coastLoops();
+    this.coasts = coasts;
     const toV2 = (pts: Pt[]) => pts.map((q) => new THREE.Vector2(q.x, -q.z));
     // 바다: 흙 땅 → 물 밑으로 비스듬히 잠기는 모래밭 → 옥빛 얕은 물 → 차츰 짙어지는 깊은 물.
     // 높이가 뚝 끊기는 곳이 없어야 후처리 먹선이 바닷가에 울퉁불퉁한 테두리를 긋지 않는다.
     for (const c of coasts) this.buildBeachSlope(c);
     this.buildSea(coasts);
     // 땅 끝은 모래밭 첫 줄과 같은 둥근 선이라 모래밭이 땅 끝에서 틈이나 각 없이 이어진다.
-    const landShape = new THREE.Shape(toV2(chaikin(offsetLoop(coasts[0], LAND_MARGIN), 3)));
-    // 가운데 바다는 흙 땅에 뚫린 구멍이다 (안쪽 고리도 바다 쪽으로 같은 폭만큼 넓힌다).
-    for (const hole of coasts.slice(1)) landShape.holes.push(new THREE.Path(toV2(chaikin(offsetLoop(hole, LAND_MARGIN), 3))));
-    const landGeo = this.own(new THREE.ExtrudeGeometry(landShape, { depth: PLATFORM_TOP, bevelEnabled: false }).rotateX(-Math.PI / 2));
+    // 섬마다 흙 땅 한 덩이이고, 섬 안의 가운데 바다·호수는 그 섬 흙 땅에 뚫린 구멍이다 (구멍 고리도 물 쪽으로 같은 폭만큼 넓힌다).
+    const outlines = coasts.map((c) => toV2(chaikin(offsetLoop(c, LAND_MARGIN), 3)));
+    const holes = coasts.map((c) => isWaterInside(c));
+    const landShapes = coasts.flatMap((c, i) => {
+      if (holes[i]) return [];
+      const shape = new THREE.Shape(outlines[i]);
+      coasts.forEach((h, j) => {
+        if (holes[j] && h.pts.length && insideLoop(h.pts[0], c.pts)) shape.holes.push(new THREE.Path(outlines[j]));
+      });
+      return [shape];
+    });
+    const landGeo = this.own(new THREE.ExtrudeGeometry(landShapes, { depth: PLATFORM_TOP, bevelEnabled: false }).rotateX(-Math.PI / 2));
     scaleUV(landGeo, 0.5);
     // 윗면에는 빈 변마다 희끄무레한 샛길을 함께 칠한다 (따로 그리는 띠가 없어 그리기 호출이 늘지 않는다).
     const dirtTop = this.withShoreSand(this.withFootpaths(this.groundMaterial('ground_dirt', GROUND_FALLBACK.dirt)), coasts);
@@ -1517,11 +1670,13 @@ export class BoardRenderer {
 
     // 육각 타일 판 (종류별로 하나의 InstancedMesh). 옆면은 지형마다 흙·풀 둑 색이라 샛길보다 한 뼘 높은 둑처럼 보인다.
     const slabGeo = this.own(new THREE.CylinderGeometry(HEX_RADIUS, HEX_RADIUS + 0.035, TILE_THICKNESS, 6));
-    const kinds: TileKind[] = [...RESOURCES, 'plaza'];
+    const kinds: TileKind[] = [...RESOURCES, 'plaza', 'gold'];
     for (const kind of kinds) {
       const tiles = this.options.tiles.filter((t) => t.kind === kind);
       if (tiles.length === 0) continue;
-      const top = this.groundMaterial(TILE_GROUND[kind], GROUND_FALLBACK[kind]);
+      const tint = TILE_TINT[kind];
+      const map = this.art?.ground(TILE_GROUND[kind]) ?? null;
+      const top = tint ? this.own(paintMaterial({ map, color: map ? tint : GROUND_FALLBACK[kind] })) : this.groundMaterial(TILE_GROUND[kind], GROUND_FALLBACK[kind]);
       const sideMat = this.own(paintMaterial({ color: TILE_SIDE[kind], wash: 0.8 }));
       const mesh = new THREE.InstancedMesh(slabGeo, [sideMat, top, sideMat], tiles.length);
       tiles.forEach((t, i) => {
@@ -1596,13 +1751,13 @@ export class BoardRenderer {
    */
   private buildSea(coasts: CoastLoop[]): void {
     const shores = coasts.map((c) => chaikin(offsetLoop(c, WATERLINE), 3));
-    const shore = shores[0];
     const pad = SEA_REACH + 0.6;
     let minX = Infinity;
     let maxX = -Infinity;
     let minZ = Infinity;
     let maxZ = -Infinity;
-    for (const p of shore) {
+    // 섬이 여럿이면 모든 섬 둘레를 담는다.
+    for (const p of shores.flat()) {
       minX = Math.min(minX, p.x - pad);
       maxX = Math.max(maxX, p.x + pad);
       minZ = Math.min(minZ, p.z - pad);
@@ -2065,6 +2220,19 @@ export class BoardRenderer {
       ['road', 'road', ne],
       ['joint', 'roadjoint', nv],
     ];
+    // 섬 맵: 플레이어 배 (해상 교역 배와 같은 돛배, 돛에 플레이어 색). 바닷길 변마다 하나까지 띄울 수 있다.
+    if (this.net) {
+      pools.push(['ship', 'ship', this.net.edges.length]);
+      // 해적선: 같은 돛배에 검은 돛. 한 척뿐이다.
+      for (const part of art.prop('ship', 0, true).parts) {
+        const mesh = new THREE.InstancedMesh(part.geometry, part.material, 1);
+        mesh.count = 0;
+        if (part.tint) mesh.setColorAt(0, new THREE.Color('#2b2a31'));
+        mesh.frustumCulled = false;
+        this.pirateParts.push({ mesh, tint: part.tint });
+        this.scene.add(mesh);
+      }
+    }
     for (const [kind, key, capacity] of pools) {
       // 플레이어 조각은 기사단 동상이 선 칸 가장자리에 있어도 제 색을 지킨다.
       // 조각 표시(mark)를 단 재질로 그려 도트 화풍에서 조각 둘레에 짙은 외곽선이 생기게 한다.
@@ -2115,6 +2283,18 @@ export class BoardRenderer {
     this.highlightRing.frustumCulled = false;
     this.highlightFill.frustumCulled = false;
     this.scene.add(this.highlightFill, this.highlightRing);
+    // 섬 맵: 해적선을 옮길 수 있는 바다 칸에 같은 육각 고리를 물 위에 그린다.
+    if (this.net) {
+      const cells = Object.keys(this.net.cellMap).length;
+      this.seaCellRing = new THREE.InstancedMesh(ringGeo, ringMat, cells);
+      for (let i = 0; i < cells; i++) {
+        this.seaCellRing.setColorAt(i, new THREE.Color('#ffffff'));
+        this.seaCellRing.setMatrixAt(i, compose(0, 0, 0, 0, 0, 1, 0));
+      }
+      this.seaCellRing.renderOrder = 3;
+      this.seaCellRing.frustumCulled = false;
+      this.scene.add(this.seaCellRing);
+    }
     const flashShape = new THREE.Shape().setFromPoints(hexPoints(HEX_RADIUS + 0.07));
     flashShape.holes.push(new THREE.Path().setFromPoints(hexPoints(HEX_RADIUS - 0.16)));
     const flashGeo = this.own(new THREE.ShapeGeometry(flashShape, 6).rotateX(-Math.PI / 2));
@@ -2141,7 +2321,39 @@ export class BoardRenderer {
     this.spotRing = new THREE.InstancedMesh(spotRingGeo, markMat(0.95), nv);
     this.spotFill = new THREE.InstancedMesh(spotFillGeo, markMat(0.35), nv);
     this.edgeMark = new THREE.InstancedMesh(edgeGeo, markMat(0.85), ne);
-    for (const m of [this.spotRing, this.spotFill, this.edgeMark]) {
+    const marks = [this.spotRing, this.spotFill, this.edgeMark];
+    // 배 자리: 물 위 배가 뜰 자리에 넓적한 알약 고리와 옅게 채운 빛 (바닷길 변마다 하나). 물빛 위에서도 또렷하게 굵게 그린다.
+    if (this.net) {
+      this.seaMark = new THREE.InstancedMesh(this.own(capsuleRing(1.02, 0.42, 0.085)), markMat(0.95), this.net.edges.length);
+      this.seaFill = new THREE.InstancedMesh(this.own(capsuleRing(1.02, 0.42, 0.21)), markMat(0.32), this.net.edges.length);
+      marks.push(this.seaMark, this.seaFill);
+      const ne = this.net.edges.length;
+      const quad = this.own(new THREE.PlaneGeometry(1, 1).rotateX(-Math.PI / 2));
+      const dot = this.own(new THREE.CircleGeometry(0.035, 10).rotateX(-Math.PI / 2));
+      const softMap = this.own(laneTexture());
+      const laneMat = (opacity: number) =>
+        this.own(new THREE.MeshBasicMaterial({ map: softMap, transparent: true, opacity, depthWrite: false, toneMapped: false }));
+      this.laneBand = new THREE.InstancedMesh(quad, laneMat(LANE_OPACITY), ne);
+      this.laneHint = new THREE.InstancedMesh(quad, laneMat(0.6), ne);
+      this.seaChart = new THREE.InstancedMesh(
+        dot,
+        this.own(new THREE.MeshBasicMaterial({ color: '#ffffff', transparent: true, opacity: 0.55, depthWrite: false, toneMapped: false })),
+        ne * CHART_DOTS.length,
+      );
+      const lanes: [THREE.InstancedMesh, number][] = [
+        [this.laneBand, 2],
+        [this.seaChart, 3],
+        [this.laneHint, 4],
+      ];
+      for (const [m, order] of lanes) {
+        for (let i = 0; i < m.instanceMatrix.count; i++) m.setColorAt(i, new THREE.Color('#ffffff'));
+        m.count = 0;
+        m.renderOrder = order;
+        m.frustumCulled = false;
+        this.scene.add(m);
+      }
+    }
+    for (const m of marks) {
       for (let i = 0; i < m.count; i++) m.setColorAt(i, new THREE.Color('#ffffff'));
       m.renderOrder = 4;
       m.frustumCulled = false;
@@ -2157,7 +2369,7 @@ export class BoardRenderer {
     this.traceMark = new THREE.InstancedMesh(
       this.own(new THREE.PlaneGeometry(1, 0.2).rotateX(-Math.PI / 2)),
       this.own(new THREE.MeshBasicMaterial({ color: '#ffd34d', transparent: true, opacity: 0.75, depthWrite: false, toneMapped: false })),
-      ne,
+      ne + (this.net?.edges.length ?? 0),
     );
     for (const m of [this.hintDots, this.hintRings, this.traceMark]) {
       m.count = 0;
@@ -2237,9 +2449,10 @@ export class BoardRenderer {
     if (!hov) return;
     if (hov.kind === 'tile') {
       const t = this.tileById.get(hov.id);
-      if (!t) return;
-      const c = tileCenter(t, this.metrics);
-      m.tile.position.set(c.x, TILE_TOP + 0.016, c.z);
+      const cell = t ? null : this.net?.cellMap[hov.id];
+      if (!t && !cell) return;
+      const c = tileCenter((t ?? cell)!, this.metrics);
+      m.tile.position.set(c.x, t ? TILE_TOP + 0.016 : FLEET_Y + 0.03, c.z);
       m.tile.visible = true;
       return;
     }
@@ -2252,6 +2465,19 @@ export class BoardRenderer {
       m.vertex.position.set(p.x, TILE_TOP + 0.036, p.z);
       m.vertex.scale.set(s, 1, s);
       m.vertex.visible = true;
+      return;
+    }
+    // 배가 뜬 변이나 바다 한가운데 변은 물 위 배 자리를 감싼다.
+    if (this.onWater(hov.id)) {
+      const sp = this.shipSpot(hov.id);
+      if (!sp) return;
+      const [line, halo] = this.hoverEdgeGeometry(0.66, true);
+      const [over, under] = m.edge.children as THREE.Mesh[];
+      over.geometry = line;
+      under.geometry = halo;
+      m.edge.position.set(sp.mid.x, FLEET_Y + 0.03, sp.mid.z);
+      m.edge.rotation.y = sp.angle;
+      m.edge.visible = true;
       return;
     }
     const ew = this.edgeWorld(hov.id);
@@ -2269,6 +2495,292 @@ export class BoardRenderer {
     m.edge.visible = true;
   }
 
+  /** 해적선 그리기: 처음에는 제자리에 두고, 칸이 바뀌면 옛 자리에서 새 칸으로 물결을 타며 미끄러져 간다. */
+  private syncPirate(): void {
+    if (!this.pirateParts.length || !this.net) return;
+    const cell = this.state.pirate ? this.net.cellMap[this.state.pirate] : undefined;
+    if (!cell || !this.state.pirate) {
+      for (const p of this.pirateParts) p.mesh.count = 0;
+      this.pirateAt = null;
+      return;
+    }
+    const to = tileCenter(cell, this.metrics).setY(FLEET_Y);
+    const from = this.pirateAt?.pos;
+    if (this.pirateAt?.cell === this.state.pirate) return;
+    this.pirateAt = { cell: this.state.pirate, pos: to.clone() };
+    if (!from || this.firstState || !this.motion) {
+      this.placePirate(to, 0);
+      return;
+    }
+    const yaw = Math.atan2(-(to.z - from.z), to.x - from.x);
+    this.addAnim({
+      duration: 1100,
+      update: (t) => {
+        const e = easeInOut(t);
+        const p = from.clone().lerp(to, e);
+        p.y += Math.sin(t * Math.PI) * 0.06;
+        this.placePirate(p, yaw);
+      },
+      done: () => this.placePirate(to, yaw),
+    });
+  }
+
+  private placePirate(at: THREE.Vector3, yaw: number): void {
+    // 플레이어 배보다 한 둘레 크게, 조금 기울여 띄운다.
+    tmpQ.setFromAxisAngle(yAxis, yaw || 0.6).multiply(tmpQ2.setFromAxisAngle(xAxis, 0.05));
+    tmpM.compose(at, tmpQ, tmpS.setScalar(FLEET_SCALE * 1.35));
+    for (const p of this.pirateParts) {
+      p.mesh.setMatrixAt(0, tmpM);
+      p.mesh.count = 1;
+      p.mesh.instanceMatrix.needsUpdate = true;
+    }
+    this.shadowDirty = true;
+  }
+
+  /** 이 변에 배가 떠 있는지 */
+  private shipOn(edgeId: string): boolean {
+    return !!this.state.ships?.some((s) => s.edgeId === edgeId);
+  }
+
+  /**
+   * 이 변의 자리를 물 위(배 자리)로 볼지: 배가 떠 있거나, 바다 한가운데 변이거나,
+   * 바닷가 변인데 길 자리로는 빛나지 않고 배 자리로만 빛나는 변.
+   */
+  private onWater(edgeId: string): boolean {
+    if (!this.net?.edgeMap[edgeId]) return false;
+    if (this.shipOn(edgeId) || !this.geo.edgeMap[edgeId]) return true;
+    const hl = this.state.highlights;
+    return !!hl?.shipEdges?.includes(edgeId) && !hl.edges.includes(edgeId);
+  }
+
+  /**
+   * 배가 뜨는 자리: 바다 한가운데 변은 변 가운데 물 위, 바닷가 변은 땅 칸 반대쪽으로 물가 너머까지 비켜 난 물 위.
+   * 뱃머리는 변을 따라 둔다.
+   */
+  private shipSpot(edgeId: string): { mid: THREE.Vector3; angle: number; length: number; a: THREE.Vector3; b: THREE.Vector3 } | null {
+    const e = this.net?.edgeMap[edgeId] ?? this.geo.edgeMap[edgeId];
+    if (!e) return null;
+    const a = this.lanePoint(e.a);
+    const b = this.lanePoint(e.b);
+    if (!a || !b) return null;
+    return { mid: a.clone().add(b).multiplyScalar(0.5), angle: Math.atan2(-(b.z - a.z), b.x - a.x), length: a.distanceTo(b), a, b };
+  }
+
+  /**
+   * 뱃길 꼭짓점: 바다 한가운데 꼭짓점은 그 자리 물 위, 땅에 닿은 바닷가 꼭짓점은 닿은 땅 칸들 가운데에서 먼 쪽(바다 쪽)으로
+   * 물가 너머까지 민 자리. 이웃한 뱃길이 같은 점에서 만나 항로가 끊기지 않는다.
+   */
+  private lanePoint(vertexId: string): THREE.Vector3 | null {
+    const p = this.vertexWorld(vertexId);
+    if (!p) return null;
+    const land = this.geo.vertexMap[vertexId];
+    if (land?.tiles.length) {
+      let cx = 0;
+      let cz = 0;
+      for (const t of land.tiles) {
+        const c = tileCenter(this.tileById.get(t)!, this.metrics);
+        cx += c.x / land.tiles.length;
+        cz += c.z / land.tiles.length;
+      }
+      const d = new THREE.Vector3(p.x - cx, 0, p.z - cz);
+      if (d.lengthSq() > 1e-6) p.add(d.normalize().multiplyScalar(LANE_PUSH));
+    }
+    return p.setY(FLEET_Y);
+  }
+
+  /** 사람마다 이어 띄운 배를 항로로 묶는다 (배를 띄우거나 옮길 때마다 다시 묶는다). */
+  private computeFleet(): void {
+    const net = this.net;
+    if (!net) {
+      this.fleet = [];
+      return;
+    }
+    const routes = shipRoutes(this.state.ships ?? [], {
+      ends: (id) => net.edgeMap[id] ?? null,
+      isCoast: (v) => !!this.geo.vertexMap[v],
+      ownsBuilding: (v, owner) => this.state.buildings.some((b) => b.vertexId === v && b.owner === owner),
+    });
+    this.fleet = routes.map((route) => {
+      const pts = route.vertices.map((v) => this.lanePoint(v)).filter((p): p is THREE.Vector3 => !!p);
+      const cum = [0];
+      for (let i = 1; i < pts.length; i++) cum.push(cum[i - 1] + pts[i - 1].distanceTo(pts[i]));
+      return { route, pts, cum, total: cum[cum.length - 1], phase: (hashString(route.owner + route.all[0]) % 1000) / 37 };
+    });
+  }
+
+  /**
+   * 항로의 배 한 척이 지금 있을 자리: 섬에 닿은 쪽 끝에서 쉬었다가 뱃길을 따라 끝까지 가고, 쉬었다가 돌아온다.
+   * 동작 줄이기면 섬에 닿은 첫 뱃길에 멈춰 있다.
+   */
+  private fleetPose(f: FleetTrip, now: number): { pos: THREE.Vector3; yaw: number; roll: number } {
+    const lo = Math.min(0.42, f.total / 2);
+    const hi = Math.max(lo, f.total - lo);
+    let d = lo;
+    let back = false;
+    const t = now / 1000 + f.phase;
+    if (this.motion && hi - lo > 0.05) {
+      const travel = (hi - lo) / FLEET_SPEED;
+      const cycle = 2 * (travel + FLEET_REST);
+      const c = ((t % cycle) + cycle) % cycle;
+      if (c < FLEET_REST) d = lo;
+      else if (c < FLEET_REST + travel) d = lo + (hi - lo) * smoothstep(0, 1, (c - FLEET_REST) / travel);
+      else if (c < 2 * FLEET_REST + travel) {
+        d = hi;
+        back = true;
+      } else {
+        d = hi - (hi - lo) * smoothstep(0, 1, (c - 2 * FLEET_REST - travel) / travel);
+        back = true;
+      }
+    }
+    let k = 1;
+    while (k < f.cum.length - 1 && f.cum[k] < d) k++;
+    const a = f.pts[k - 1];
+    const b = f.pts[k];
+    const span = Math.max(1e-6, f.cum[k] - f.cum[k - 1]);
+    const pos = a.clone().lerp(b, Math.min(1, Math.max(0, (d - f.cum[k - 1]) / span)));
+    let yaw = Math.atan2(-(b.z - a.z), b.x - a.x);
+    if (back) yaw += Math.PI;
+    pos.y = FLEET_Y + (this.motion ? Math.sin(t * 1.9) * 0.008 : 0);
+    return { pos, yaw, roll: this.motion ? Math.sin(t * 1.4 + 1) * 0.06 : 0 };
+  }
+
+  /** 항로마다 배 한 척을 그린다. 돛에 그 사람 색을 입힌다. */
+  private writeFleet(mesh: THREE.InstancedMesh, tinted: boolean, now: number): number {
+    const color = new THREE.Color();
+    let i = 0;
+    for (const f of this.fleet) {
+      if (i >= mesh.instanceMatrix.count || f.pts.length < 2) continue;
+      const { pos, yaw, roll } = this.fleetPose(f, now);
+      tmpQ.setFromAxisAngle(yAxis, yaw).multiply(tmpQ2.setFromAxisAngle(xAxis, roll));
+      tmpM.compose(pos, tmpQ, tmpS.setScalar(FLEET_SCALE));
+      mesh.setMatrixAt(i, tmpM);
+      if (tinted) mesh.setColorAt(i, color.set(this.playerColor(f.route.colorIndex)));
+      i++;
+    }
+    return i;
+  }
+
+  /** 움직임 시계마다 항로의 배를 옮긴다. */
+  private updateFleet(now: number): void {
+    for (const part of this.pieceParts) {
+      if (part.kind !== 'ship') continue;
+      part.mesh.count = this.writeFleet(part.mesh, part.tint, now);
+      part.mesh.instanceMatrix.needsUpdate = true;
+      if (part.mesh.instanceColor) part.mesh.instanceColor.needsUpdate = true;
+    }
+  }
+
+  /** 항로 뱃길: 배가 떠 있는 변마다 그 사람 색으로 바닷물을 은은하게 물들인다. 새로 띄운 배는 물든 길이 뻗어 나간다. */
+  private updateLanes(): void {
+    const band = this.laneBand;
+    if (!band || !this.net) return;
+    const color = new THREE.Color();
+    let ne = 0;
+    for (const sh of this.state.ships ?? []) {
+      const e = this.net.edgeMap[sh.edgeId];
+      if (!e || ne >= band.instanceMatrix.count) continue;
+      const a = this.lanePoint(e.a);
+      const b = this.lanePoint(e.b);
+      if (!a || !b) continue;
+      const g = Math.min(1, Math.max(0.01, this.growing.get(`s:${sh.edgeId}`) ?? 1));
+      const end = a.clone().lerp(b, g);
+      const mid = a.clone().add(end).multiplyScalar(0.5);
+      const angle = Math.atan2(-(b.z - a.z), b.x - a.x);
+      const len = a.distanceTo(end);
+      // 사람 색을 물빛 쪽으로 조금 풀어 바다 위에서 튀지 않게 한다.
+      color.set(this.playerColor(sh.colorIndex)).lerp(SEA_TINT, 0.25);
+      band.setMatrixAt(ne, compose(mid.x, LANE_Y, mid.z, angle, len + 2 * LANE_EXT, 1, LANE_W));
+      band.setColorAt(ne, color);
+      ne++;
+    }
+    band.count = ne;
+    band.instanceMatrix.needsUpdate = true;
+    if (band.instanceColor) band.instanceColor.needsUpdate = true;
+  }
+
+  /**
+   * 섬 땅따먹기: 작은 섬에 처음 마을을 지은 사람 색으로 그 섬 둘레(바닷가 흙 땅 위)를 두르고 섬 칸을 옅게 물들인다.
+   * 게임 중에 새로 차지하면 띠와 물이 천천히 번진다.
+   */
+  private syncClaims(): void {
+    const claims = this.state.claims ?? [];
+    const keyOf = (c: { tiles: string[]; colorIndex: number }) => `${c.colorIndex}:${c.tiles.join(',')}`;
+    const key = claims.map(keyOf).join('|');
+    if (key === this.claimKey) {
+      this.claimsSeeded = true;
+      return;
+    }
+    const before = new Set(this.claimKey.split('|'));
+    const animate = this.claimsSeeded && this.motion;
+    this.claimKey = key;
+    this.claimsSeeded = true;
+    for (const m of this.claimMeshes) {
+      this.scene.remove(m);
+      m.geometry.dispose();
+      (m.material as THREE.Material).dispose();
+    }
+    this.claimMeshes = [];
+    for (const c of claims) {
+      const tiles = c.tiles.map((id) => this.tileById.get(id)).filter((t): t is TileDef => !!t);
+      if (!tiles.length) continue;
+      const color = new THREE.Color(this.playerColor(c.colorIndex));
+      const fresh = animate && !before.has(keyOf(c));
+      const fade: [THREE.MeshBasicMaterial, number][] = [];
+      const center = tileCenter(tiles[0], this.metrics);
+      const loop = this.coasts.find((l) => !isWaterInside(l) && insideLoop({ x: center.x, z: center.z }, l.pts));
+      if (loop) {
+        // 안쪽·가운데·바깥쪽 세 줄을 이어 가운데만 색이 오르고 양옆은 투명으로 흐려지는 가는 띠를 만든다.
+        const rings = [CLAIM_IN, (CLAIM_IN + CLAIM_OUT) / 2, CLAIM_OUT].map((d) => chaikin(offsetLoop(loop, d), 3));
+        const alpha = [0, 1, 0];
+        const pos: number[] = [];
+        const col: number[] = [];
+        const idx: number[] = [];
+        const n = rings[0].length;
+        for (let i = 0; i < n; i++) {
+          rings.forEach((r, k) => {
+            pos.push(r[i].x, PLATFORM_TOP + 0.004, r[i].z);
+            col.push(color.r, color.g, color.b, alpha[k]);
+          });
+        }
+        for (let i = 0; i < n; i++) {
+          const j = (i + 1) % n;
+          for (let k = 0; k < 2; k++) {
+            const a = 3 * i + k;
+            const b = 3 * j + k;
+            idx.push(a, a + 1, b, b, a + 1, b + 1);
+          }
+        }
+        const geo = new THREE.BufferGeometry();
+        geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+        geo.setAttribute('color', new THREE.Float32BufferAttribute(col, 4));
+        geo.setIndex(idx);
+        const mat = new THREE.MeshBasicMaterial({ vertexColors: true, transparent: true, opacity: CLAIM_LINE, depthWrite: false, toneMapped: false, side: THREE.DoubleSide });
+        const ribbon = new THREE.Mesh(geo, mat);
+        ribbon.renderOrder = 2;
+        this.scene.add(ribbon);
+        this.claimMeshes.push(ribbon);
+        fade.push([mat, CLAIM_LINE]);
+      }
+      const washGeo = new THREE.CylinderGeometry(HEX_RADIUS - 0.02, HEX_RADIUS - 0.02, 0.002, 6);
+      const washMat = new THREE.MeshBasicMaterial({ color, transparent: true, opacity: CLAIM_WASH, depthWrite: false, toneMapped: false });
+      const wash = new THREE.InstancedMesh(washGeo, washMat, tiles.length);
+      tiles.forEach((t, i) => {
+        const p = tileCenter(t, this.metrics);
+        wash.setMatrixAt(i, compose(p.x, TILE_TOP + 0.003, p.z, 0, 1, 1, 1));
+      });
+      wash.renderOrder = 1;
+      wash.frustumCulled = false;
+      this.scene.add(wash);
+      this.claimMeshes.push(wash);
+      fade.push([washMat, CLAIM_WASH]);
+      if (fresh) {
+        for (const [m] of fade) m.opacity = 0;
+        this.addAnim({ duration: 1400, update: (u) => fade.forEach(([m, to]) => (m.opacity = to * smoothstep(0, 1, u))) });
+      }
+    }
+    this.requestRender();
+  }
+
   /** 달성 연출: 조각 아래 바닥에 번지는 금빛(더하기 섞기)과 화면을 향한 반짝이 별. 둘 다 그리기 호출 한 번씩이다. */
   private buildAwardFx(): void {
     const glowMat = this.own(
@@ -2281,7 +2793,7 @@ export class BoardRenderer {
       }),
     );
     // 빛나는 자리: 길(변)·이음목과 마을·도시(꼭짓점)·동상이 한꺼번에 빛나도 모자라지 않게
-    const glowCapacity = this.geo.edges.length + 2 * this.geo.vertices.length + 4;
+    const glowCapacity = this.geo.edges.length + (this.net?.edges.length ?? 0) + 2 * this.geo.vertices.length + 4;
     this.glowMesh = new THREE.InstancedMesh(this.own(new THREE.PlaneGeometry(1, 1).rotateX(-Math.PI / 2)), glowMat, glowCapacity);
     const sparkleMat = this.own(
       new THREE.MeshBasicMaterial({ transparent: true, blending: THREE.AdditiveBlending, depthWrite: false, toneMapped: false, side: THREE.DoubleSide }),
@@ -2392,10 +2904,13 @@ export class BoardRenderer {
     const current = new Set([
       ...s.buildings.map((b) => `b:${b.vertexId}:${b.kind}:${b.owner}`),
       ...s.roads.map((r) => `r:${r.edgeId}:${r.owner}`),
+      ...(s.ships ?? []).map((sh) => `s:${sh.edgeId}:${sh.owner}`),
     ]);
     if (!this.firstState) {
       for (const b of s.buildings) if (!this.knownPieces.has(`b:${b.vertexId}:${b.kind}:${b.owner}`)) this.animateGrow(`b:${b.vertexId}`);
       for (const r of s.roads) if (!this.knownPieces.has(`r:${r.edgeId}:${r.owner}`)) this.animateGrow(`r:${r.edgeId}`);
+      // 새로 띄우거나 옮겨 온 배도 물 위로 솟아오른다.
+      for (const sh of s.ships ?? []) if (!this.knownPieces.has(`s:${sh.edgeId}:${sh.owner}`)) this.animateGrow(`s:${sh.edgeId}`);
     }
     this.firstState = false;
     this.knownPieces = current;
@@ -2437,22 +2952,24 @@ export class BoardRenderer {
     this.syncNumbers();
     this.syncHarbors();
     this.syncRobber();
+    this.syncPirate();
+    this.syncClaims();
     this.updateHighlights();
     // 새로 띄운 표식은 다음 그림을 기다리지 않고 바로 제자리에 놓는다 (화면 구석에 잠깐 비치지 않게).
     if (newBadge) this.updateOverlay();
     this.requestRender();
   }
 
-  /** 꼭짓점의 세계 좌표 (타일 윗면 높이) */
+  /** 꼭짓점의 세계 좌표 (타일 윗면 높이). 섬 맵의 바다 한가운데 꼭짓점(w…)도 같은 높이로 준다. */
   vertexWorld(id: string): THREE.Vector3 | null {
-    const v = this.geo.vertexMap[id];
+    const v = this.geo.vertexMap[id] ?? this.net?.vertexMap[id];
     if (!v) return null;
     return new THREE.Vector3(v.x * HEX_SPACING - this.metrics.cx, TILE_TOP, v.y * HEX_SPACING - this.metrics.cz);
   }
 
-  /** 변의 가운데, 방향(y 축 회전), 길이 */
+  /** 변의 가운데, 방향(y 축 회전), 길이. 섬 맵의 바다 한가운데 변(s…)도 준다. */
   private edgeWorld(id: string): { mid: THREE.Vector3; angle: number; length: number; a: THREE.Vector3; b: THREE.Vector3 } | null {
-    const e = this.geo.edgeMap[id];
+    const e = this.geo.edgeMap[id] ?? this.net?.edgeMap[id];
     if (!e) return null;
     const a = this.vertexWorld(e.a)!;
     const b = this.vertexWorld(e.b)!;
@@ -2477,6 +2994,8 @@ export class BoardRenderer {
     };
     const villages = this.state.buildings.filter((b) => b.kind === 'village');
     const cities = this.state.buildings.filter((b) => b.kind === 'city');
+    this.computeFleet();
+    this.updateLanes();
     // 같은 사람의 길이 꼭짓점에서 이어지면(길끼리, 또는 내 마을·도시에 닿으면) 그쪽 끝을 꼭짓점까지 늘려 끊김 없이 잇는다.
     // 남의 마을·도시가 선 꼭짓점에서는 규칙대로 길이 끊기므로 늘리지 않는다.
     const roadsAt = new Map<string, Map<string, number>>();
@@ -2511,6 +3030,9 @@ export class BoardRenderer {
           if (part.tint) part.mesh.setColorAt(i, tint(r.colorIndex, `r:${r.edgeId}`));
           i++;
         }
+      } else if (part.kind === 'ship') {
+        // 배는 변마다 그리지 않고 항로마다 한 척: 섬에 닿은 쪽에서 출발해 그 사람 색 뱃길을 오간다 (updateFleet 가 움직인다).
+        i = this.writeFleet(part.mesh, part.tint, performance.now());
       } else if (part.kind === 'joint') {
         // 길 둘 이상이 만나는 빈 꼭짓점에 판자 받침 (마을·도시가 선 자리는 집이 덮는다)
         for (const [v, owners] of roadsAt) {
@@ -2570,7 +3092,12 @@ export class BoardRenderer {
       const g = this.glowLevel(key);
       if (g < 0.01 || i >= mesh.instanceMatrix.count) continue;
       const id = key.slice(2);
-      if (key.startsWith('r:')) {
+      if (key.startsWith('r:') && this.shipOn(id)) {
+        // 배: 물 위 배 자리에 배를 감싸게 번진다.
+        const sp = this.shipSpot(id);
+        if (!sp) continue;
+        mesh.setMatrixAt(i, compose(sp.mid.x, FLEET_Y + 0.02, sp.mid.z, sp.angle, 1.05, 1, 0.6));
+      } else if (key.startsWith('r:')) {
         const ew = this.edgeWorld(id);
         if (!ew) continue;
         mesh.setMatrixAt(i, compose(ew.mid.x, PLATFORM_TOP + ROAD_DECK_TOP + 0.02, ew.mid.z, ew.angle, ew.length * 1.1, 1, 0.66));
@@ -2630,6 +3157,20 @@ export class BoardRenderer {
       if (ring.instanceColor) ring.instanceColor.needsUpdate = true;
       if (fill.instanceColor) fill.instanceColor.needsUpdate = true;
     }
+    // 바다 칸: 해적선을 옮길 수 있는 칸과 고른 칸에 물 위 육각 고리
+    const seaRing = this.seaCellRing;
+    if (seaRing && this.net) {
+      const hs = new Set(this.state.highlights?.seaCells ?? []);
+      Object.entries(this.net.cellMap).forEach(([id, cell], i) => {
+        const selected = same(sel, 'tile', id);
+        const kind: keyof typeof HIGHLIGHT_COLOR | null = selected ? 'selected' : hs.has(id) && hlKind ? hlKind : null;
+        const c = tileCenter(cell, this.metrics);
+        seaRing.setMatrixAt(i, compose(c.x, FLEET_Y + 0.02, c.z, 0, kind ? 1 : 0, 1, kind ? 1 : 0));
+        if (kind) seaRing.setColorAt(i, color.set(HIGHLIGHT_COLOR[kind]));
+      });
+      seaRing.instanceMatrix.needsUpdate = true;
+      if (seaRing.instanceColor) seaRing.instanceColor.needsUpdate = true;
+    }
     const hl = this.state.highlights;
     const hv = new Set(hl?.vertices ?? []);
     const he = new Set(hl?.edges ?? []);
@@ -2658,11 +3199,13 @@ export class BoardRenderer {
       if (spotFill.instanceColor) spotFill.instanceColor.needsUpdate = true;
     }
     const edgeMark = this.edgeMark;
+    // 물 위 배 자리로 고른 변 (배가 떠 있거나 배 자리로만 빛나는 변): 길 자리 띠 대신 물 위 빛으로 고른 것을 보인다.
+    const selWater = sel?.kind === 'edge' && this.onWater(sel.id) ? sel.id : null;
     if (edgeMark) {
       const roadEdges = new Set(this.state.roads.map((r) => r.edgeId));
       this.geo.edges.forEach((e, i) => {
         const ew = this.edgeWorld(e.id)!;
-        const selected = same(sel, 'edge', e.id);
+        const selected = same(sel, 'edge', e.id) && selWater !== e.id;
         const kind: keyof typeof HIGHLIGHT_COLOR | null = selected ? 'selected' : he.has(e.id) && hl ? hl.kind : null;
         const len = kind ? ew.length * 0.66 : 0;
         // 빈 변은 길 판자 높이에 띠를 그린다. 길이 놓인 변은 판자 아래에 더 넓게 깔아 판자 둘레로 빛 테두리가 비친다.
@@ -2674,6 +3217,63 @@ export class BoardRenderer {
       });
       edgeMark.instanceMatrix.needsUpdate = true;
       if (edgeMark.instanceColor) edgeMark.instanceColor.needsUpdate = true;
+    }
+    // 배 자리: 배를 띄우거나 옮겨 댈 수 있는 바닷길은 물 위에 빛나는 알약 고리, 고른 배 자리와 옮기려고 고른 배는 흰 고리.
+    const seaMark = this.seaMark;
+    const seaFill = this.seaFill;
+    if (seaMark && seaFill && this.net) {
+      const hs = new Set(hl?.shipEdges ?? []);
+      this.net.edges.forEach((e, i) => {
+        const moving = this.state.movingShip === e.id;
+        const selected = selWater === e.id || moving;
+        const kind: keyof typeof HIGHLIGHT_COLOR | null = selected ? 'selected' : hs.has(e.id) && hl ? hl.kind : null;
+        const sp = kind ? this.shipSpot(e.id) : null;
+        const s = sp ? (selected ? 1.12 : 1) : 0;
+        seaMark.setMatrixAt(i, compose(sp?.mid.x ?? 0, FLEET_Y + 0.014, sp?.mid.z ?? 0, sp?.angle ?? 0, s, 1, s));
+        seaFill.setMatrixAt(i, compose(sp?.mid.x ?? 0, FLEET_Y + 0.01, sp?.mid.z ?? 0, sp?.angle ?? 0, s, 1, s));
+        if (kind) {
+          seaMark.setColorAt(i, color.set(HIGHLIGHT_COLOR[kind]));
+          seaFill.setColorAt(i, color);
+        }
+      });
+      for (const m of [seaMark, seaFill]) {
+        m.instanceMatrix.needsUpdate = true;
+        if (m.instanceColor) m.instanceColor.needsUpdate = true;
+      }
+    }
+    // 배를 띄우거나 옮겨 댈 수 있는 바닷길: 뱃길 모양 빛 띠로 항로가 어디로 뻗을지 보여 준다.
+    if (this.laneHint) {
+      const lh = this.laneHint;
+      const lit = this.state.highlights;
+      let n = 0;
+      for (const id of lit?.shipEdges ?? []) {
+        const sp = this.shipSpot(id);
+        if (!lit || !sp || n >= lh.instanceMatrix.count) continue;
+        lh.setMatrixAt(n, compose(sp.mid.x, LANE_Y + 0.006, sp.mid.z, sp.angle, sp.length + 2 * LANE_EXT, 1, LANE_HINT_W));
+        lh.setColorAt(n, color.set(HIGHLIGHT_COLOR[lit.kind]));
+        n++;
+      }
+      lh.count = n;
+      lh.instanceMatrix.needsUpdate = true;
+      if (lh.instanceColor) lh.instanceColor.needsUpdate = true;
+    }
+    // 해도 점: 배가 언젠가 갈 수 있는 빈 바닷길 전체에 흰 점을 찍어 어느 섬으로 뱃길이 이어지는지 보인다.
+    if (this.seaChart && this.net) {
+      const chart = this.seaChart;
+      let n = 0;
+      for (const id of hl?.seaChart ?? []) {
+        const e = this.net.edgeMap[id];
+        const a = e && this.lanePoint(e.a);
+        const b = e && this.lanePoint(e.b);
+        if (!a || !b) continue;
+        for (const t of CHART_DOTS) {
+          if (n >= chart.instanceMatrix.count) break;
+          const p = a.clone().lerp(b, t);
+          chart.setMatrixAt(n++, compose(p.x, LANE_Y + 0.004, p.z, 0, 1, 1, 1));
+        }
+      }
+      chart.count = n;
+      chart.instanceMatrix.needsUpdate = true;
     }
     // 안내 표식: 빛나는 자리(건설 모드)나 고른 자리와 겹치는 곳은 빼고 그린다.
     const hints = this.state.hints;
@@ -2705,6 +3305,12 @@ export class BoardRenderer {
     if (this.traceMark) {
       let nt = 0;
       for (const id of this.state.trace ?? []) {
+        // 교역로의 배는 물 위 배 자리 밑에 금빛 띠를 깐다.
+        if (this.shipOn(id)) {
+          const sp = this.shipSpot(id);
+          if (sp) this.traceMark.setMatrixAt(nt++, compose(sp.mid.x, LANE_Y + 0.008, sp.mid.z, sp.angle, sp.length * 0.86, 1, 2.2));
+          continue;
+        }
         const ew = this.edgeWorld(id);
         if (!ew) continue;
         this.traceMark.setMatrixAt(nt++, compose(ew.mid.x, PLATFORM_TOP + ROAD_DECK_TOP + 0.01, ew.mid.z, ew.angle, ew.length * 0.82, 1, 1.45));
@@ -3502,19 +4108,21 @@ export class BoardRenderer {
    * 게임 규칙의 longestRoadPath 를 이 판의 꼭짓점·변으로 돌린다 (맵 모양이 달라도, 실험실의 작은 판이어도 같다).
    */
   private longestPath(playerId: string): { edges: string[]; vertices: string[] } {
+    const edgeOf = (id: string) => this.geo.edgeMap[id] ?? this.net?.edgeMap[id];
     const edges = longestRoadPath(
-      this.geo,
+      { ...this.geo, sea: this.net },
       this.state.roads.map((r) => ({ edgeId: r.edgeId, owner: r.owner, builtTurn: 0 })),
       this.state.buildings.map((b) => ({ vertexId: b.vertexId, owner: b.owner, kind: b.kind, builtTurn: 0 })),
       playerId,
-    ).filter((id) => this.geo.edgeMap[id]);
+      (this.state.ships ?? []).map((s) => ({ edgeId: s.edgeId, owner: s.owner, builtTurn: 0 })),
+    ).filter((id) => edgeOf(id));
     if (!edges.length) return { edges, vertices: [] };
-    const first = this.geo.edgeMap[edges[0]];
-    const second = edges.length > 1 ? this.geo.edgeMap[edges[1]] : null;
+    const first = edgeOf(edges[0])!;
+    const second = edges.length > 1 ? edgeOf(edges[1])! : null;
     let cur = second && (first.a === second.a || first.a === second.b) ? first.b : first.a;
     const vertices = [cur];
     for (const id of edges) {
-      const e = this.geo.edgeMap[id];
+      const e = edgeOf(id)!;
       cur = e.a === cur ? e.b : e.a;
       vertices.push(cur);
     }
@@ -3942,7 +4550,6 @@ export class BoardRenderer {
       shots: null,
       street: false,
       lit: new Map(),
-      bumps: new Map(),
       fired: 0,
       finale: false,
       anim: { start: 0, duration: 1, update: () => undefined },
@@ -3980,7 +4587,6 @@ export class BoardRenderer {
     if (this.victory !== run) return;
     this.victory = null;
     this.victoryGlow.clear();
-    for (const key of run.bumps.keys()) this.growing.delete(key);
     this.leaveStreet(run);
     if (run.camera) this.placeCamera(this.defaultTarget, 1);
     this.controls.enabled = true;
@@ -4224,7 +4830,7 @@ export class BoardRenderer {
         const city = step.kind === 'city';
         const hold = Math.min(step.span * 0.42, 320);
         const walkLen = first ? 0.25 : THREE.MathUtils.clamp((STREET_SPEED * (step.at - free)) / 1000, 0.45, 2.6);
-        const path = this.approachPath(run.playerId, step.vertexId, prev, walkLen, city ? 1.3 : 1.0);
+        const path = this.approachPath(run.playerId, step.vertexId, prev, walkLen, city ? STOP_CITY : STOP_VILLAGE);
         const focus = this.vertexWorld(step.vertexId)!.setY(TILE_TOP + (city ? 0.45 : 0.3));
         const eye = path.pts[path.pts.length - 1];
         const stopPose = poseOf(eye, focus, this.streetFov());
@@ -4325,26 +4931,17 @@ export class BoardRenderer {
       const g = d < 0 ? 0 : Math.min(1, d / 120) * (VICTORY_GLOW_FLOOR + (1 - VICTORY_GLOW_FLOOR) * Math.exp(-d / 420));
       this.victoryGlow.set(key, g * fade);
     }
-    // 점수를 센 마을·도시가 톡 부풀었다 돌아온다.
-    for (const [key, at] of run.bumps) {
-      const u = (ms - at) / 460;
-      if (u < 0) continue;
-      if (u >= 1) {
-        this.growing.delete(key);
-        run.bumps.delete(key);
-        continue;
-      }
-      this.growing.set(key, 1 + 0.32 * Math.sin(u * Math.PI) * (1 - u * 0.4));
-    }
     this.updatePieceInstances();
   }
 
-  /** 점수가 오르는 순간: 마을·도시는 부풀며 반짝이고 +1·+2 가 뜬다. 최장 교역로는 금빛이 훑고, 최강 기사단은 동상이 뛴다. */
+  /**
+   * 점수가 오르는 순간: 마을·도시는 크기는 그대로 둔 채 금빛으로 빛나며 반짝이와 +1·+2 가 뜬다.
+   * 최장 교역로는 금빛이 훑고, 최강 기사단은 동상이 뛴다.
+   */
   private victoryBeat(run: VictoryRun, step: VictoryStep, ms: number): void {
     if (step.vertexId) {
       const key = `b:${step.vertexId}`;
       run.lit.set(key, ms);
-      run.bumps.set(key, ms);
       const p = this.vertexWorld(step.vertexId);
       if (!p) return;
       const lift = BADGE_LIFT[step.kind === 'city' ? 'city' : 'village'];
@@ -4402,7 +4999,6 @@ export class BoardRenderer {
       const delay = 180 + Math.hypot(m.p.x - center.x, m.p.z - center.z) * 85;
       run.lit.set(m.key, ms + delay);
       if (m.lift !== undefined) {
-        run.bumps.set(m.key, ms + delay);
         if (budget >= 5) {
           this.sparkBurst(m.p.clone().add(new THREE.Vector3(0, m.lift * 0.8, 0)), delay, 5, 0.3, 0.12);
           budget -= 5;
@@ -4586,7 +5182,7 @@ export class BoardRenderer {
 
   /** 타일 중심의 화면 좌표 (테스트·접근성용) */
   tileScreenPosition(tileId: string): { x: number; y: number } | null {
-    const t = this.tileById.get(tileId);
+    const t = this.tileById.get(tileId) ?? this.net?.cellMap[tileId];
     if (!t) return null;
     const p = tileCenter(t, this.metrics).project(this.camera);
     return { x: ((p.x + 1) / 2) * this.width, y: ((1 - p.y) / 2) * this.height };
@@ -4604,9 +5200,14 @@ export class BoardRenderer {
   private spotWorld(kind: 'tile' | 'vertex' | 'edge', id: string): THREE.Vector3 | null {
     if (kind === 'tile') {
       const t = this.tileById.get(id);
-      return t ? tileCenter(t, this.metrics).setY(TILE_TOP) : null;
+      if (t) return tileCenter(t, this.metrics).setY(TILE_TOP);
+      // 섬 맵의 바다 칸 (해적선 자리): 물 위 배 몸통 높이
+      const c = this.net?.cellMap[id];
+      return c ? tileCenter(c, this.metrics).setY(FLEET_Y + 0.3) : null;
     }
     if (kind === 'vertex') return this.vertexWorld(id)?.add(new THREE.Vector3(0, 0.16, 0)) ?? null;
+    // 배 자리는 물 위 배 몸통 높이
+    if (this.onWater(id)) return this.shipSpot(id)?.mid.add(new THREE.Vector3(0, 0.22, 0)) ?? null;
     return this.edgeWorld(id)?.mid.setY(PLATFORM_TOP + ROAD_DECK_TOP) ?? null;
   }
 
@@ -4779,28 +5380,45 @@ export class BoardRenderer {
       }
       return best;
     };
-    const nearestEdge = (ids: readonly string[]) => {
+    // 물 위 배 자리는 바닥보다 낮아서(물높이) 그 높이 평면에서 잰다.
+    const water = new THREE.Vector3();
+    if (!ray.intersectPlane(new THREE.Plane(yAxis, -(FLEET_Y + 0.1)), water)) water.copy(low);
+    /** ids 중 가장 가까운 변. ships 에 든 변은 물 위 배 자리(바닷가 변은 바다 쪽으로 비켜 난 자리)로 잰다. */
+    const nearestEdge = (ids: readonly string[], ships: ReadonlySet<string> = new Set()) => {
       let best: { id: string; d: number } | null = null;
       const seg = new THREE.Line3();
       const closest = new THREE.Vector3();
       const at = new THREE.Vector3(low.x, 0, low.z);
+      const atWater = new THREE.Vector3(water.x, 0, water.z);
       for (const id of ids) {
-        const ew = this.edgeWorld(id);
+        const onWater = ships.has(id);
+        const ew = onWater ? this.shipSpot(id) : this.edgeWorld(id);
         if (!ew) continue;
-        // 양 끝(마을 자리)을 뺀 가운데 부분만 길로 본다. 꼭짓점 가까이 누르면 꼭짓점이 잡힌다.
+        // 양 끝(마을 자리)을 뺀 가운데 부분만 길로 본다. 꼭짓점 가까이 누르면 꼭짓점이 잡힌다. 배는 배 몸통 길이만큼.
         const a = new THREE.Vector3(ew.a.x, 0, ew.a.z);
         const b = new THREE.Vector3(ew.b.x, 0, ew.b.z);
-        seg.set(a.clone().lerp(b, 0.18), a.clone().lerp(b, 0.82));
-        seg.closestPointToPoint(at, true, closest);
-        const d = closest.distanceTo(at);
+        const cut = onWater ? 0.26 : 0.18;
+        seg.set(a.clone().lerp(b, cut), a.clone().lerp(b, 1 - cut));
+        const p = onWater ? atWater : at;
+        seg.closestPointToPoint(p, true, closest);
+        const d = closest.distanceTo(p);
         if (!best || d < best.d) best = { id, d };
       }
       return best;
     };
     // 꼭짓점과 변 가운데 더 가까운 쪽을 고른다 (꼭짓점을 먼저 보면 변 가운데를 눌러도 끝 꼭짓점이 잡힌다).
-    const closer = (vIds: readonly string[], eIds: readonly string[], vScale: number, eScale: number): BoardSelection | null => {
+    // 배 자리(shipIds)는 물 위 배 자리로 따로 재어 길 자리와 견준다 (바닷가 변은 둘 다일 수 있다).
+    const closer = (
+      vIds: readonly string[],
+      eIds: readonly string[],
+      vScale: number,
+      eScale: number,
+      shipIds: readonly string[] = [],
+    ): BoardSelection | null => {
       const v = vIds.length ? nearestVertex(vIds) : null;
-      const e = eIds.length ? nearestEdge(eIds) : null;
+      const onLand = eIds.length ? nearestEdge(eIds) : null;
+      const onSea = shipIds.length ? nearestEdge(shipIds, new Set(shipIds)) : null;
+      const e = onLand && onSea ? (onSea.d < onLand.d ? onSea : onLand) : (onLand ?? onSea);
       const vOk = !!v && v.d < reach * vScale;
       const eOk = !!e && e.d < reach * eScale;
       if (vOk && (!eOk || v!.d <= e!.d)) return { kind: 'vertex', id: v!.id };
@@ -4808,29 +5426,42 @@ export class BoardRenderer {
       return null;
     };
     const hl = this.state.highlights;
-    if (hl?.tiles?.length) {
+    if (hl?.tiles?.length || hl?.seaCells?.length) {
+      // 동상 옮기기: 빛나는 땅 칸, 섬 맵이면 해적선을 옮길 바다 칸 중 가까운 것 (바다 칸은 물높이에서 잰다)
       let best: { id: string; d: number } | null = null;
-      for (const id of hl.tiles) {
+      for (const id of hl.tiles ?? []) {
         const t = this.tileById.get(id);
         if (!t) continue;
         const d = flat(tileCenter(t, this.metrics), low);
         if (!best || d < best.d) best = { id, d };
       }
+      for (const id of hl.seaCells ?? []) {
+        const c = this.net?.cellMap[id];
+        if (!c) continue;
+        const d = flat(tileCenter(c, this.metrics), water);
+        if (!best || d < best.d) best = { id, d };
+      }
       if (best && best.d < HEX_RADIUS) return { kind: 'tile', id: best.id };
     }
-    if (hl && (hl.vertices.length || hl.edges.length)) {
-      const hit = closer(hl.vertices, hl.edges, 1.7, 1.5);
+    // 배를 옮기는 중이면 옮길 배 자리도 고를 수 있다 (다시 누르면 무르기).
+    const hlShips = [...(hl?.shipEdges ?? []), ...(this.state.movingShip ? [this.state.movingShip] : [])];
+    if (hl && (hl.vertices.length || hl.edges.length || hlShips.length)) {
+      const hit = closer(hl.vertices, hl.edges, 1.7, 1.5, hlShips);
       if (hit) return hit;
     }
     // 기사단 동상 몸통을 누르면 (바닥으로는 뒤쪽 칸이 맞더라도) 동상이 선 칸을 고른다. 누르면 동상이 살짝 뛴다.
     if (this.statue?.visible && this.statueTile && ray.intersectsBox(new THREE.Box3().setFromObject(this.statue).expandByScalar(0.03))) {
       return { kind: 'tile', id: this.statueTile };
     }
+    // 배가 뜬 변은 물 위 배 몸통을 누르면 잡힌다 (배가 없는 바다 한가운데 변은 빛날 때만 고른다).
+    const shipEdges = (this.state.ships ?? []).map((s) => s.edgeId);
+    const sailed = new Set(shipEdges);
     const hit = closer(
       this.geo.vertices.map((x) => x.id),
-      this.geo.edges.map((x) => x.id),
+      this.geo.edges.filter((x) => !sailed.has(x.id)).map((x) => x.id),
       1,
       0.8,
+      shipEdges,
     );
     if (hit) return hit;
     let tile: { id: string; d: number } | null = null;

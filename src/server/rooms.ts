@@ -33,7 +33,7 @@ import {
 } from '../shared/constants';
 import { normalizeNickname } from '../shared/validate';
 import { SEAT_CODE_LENGTH, type AckResult, type RoomListing, type RoomPeek, type SeatHandover } from '../shared/protocol';
-import { DEFAULT_MAP, mapCardDefaults, maxPlayersFor, normalizeMapArrange, normalizeMapShape } from '../shared/maps';
+import { DEFAULT_MAP, mapCardDefaults, mapWinPoints, maxPlayersFor, normalizeMapArrange, normalizeMapShape } from '../shared/maps';
 import { normalizeDiceMode, type DiceMode } from '../shared/fairDice';
 import { applyAction, autoPlay, clockKey, createGame, currentPlayer, placementPlayer, type GameState } from '../shared/rules';
 import { botSideAction, botTurnAction } from '../shared/bot';
@@ -80,6 +80,10 @@ export interface Room {
   diceMode: DiceMode;
   /** 방장이 정한 7 버리기 (기본 있음, 다음 게임부터 쓴다) */
   sevenDiscard: boolean;
+  /** 방장이 정한 최장 교역로 달성 (기본 있음, 다음 게임부터 쓴다) */
+  longestRoadAward: boolean;
+  /** 방장이 정한 최강 기사단 달성 (기본 있음, 다음 게임부터 쓴다) */
+  largestArmyAward: boolean;
   /** 방장이 정한 한 사람의 길·마을·도시 개수 (기본 15·5·4) */
   pieceLimits: PieceLimits;
   /** 방장이 종류마다 정한 발전 카드 장수. null 이면 devCards 를 기본 비율로 나눈다. */
@@ -133,6 +137,8 @@ export function blankRoom(code: string, now = Date.now()): Room {
     unlimited: false,
     diceMode: 'balanced',
     sevenDiscard: true,
+    longestRoadAward: true,
+    largestArmyAward: true,
     pieceLimits: { ...PIECE_LIMIT },
     devMix: null,
     createdAt: now,
@@ -309,6 +315,8 @@ export class RoomManager {
       unlimited: room.unlimited,
       diceMode: room.diceMode,
       sevenDiscard: room.sevenDiscard,
+      longestRoadAward: room.longestRoadAward,
+      largestArmyAward: room.largestArmyAward,
       pieceLimits: { ...room.pieceLimits },
       devMix: room.devMix ? { ...room.devMix } : null,
     };
@@ -337,6 +345,8 @@ export class RoomManager {
       const now = mapCardDefaults(shape);
       if (p.resourceCards === undefined && room.resourceCards === was.resourceCards) next.resourceCards = now.resourceCards;
       if (p.devCards === undefined && !room.devMix && room.devCards === was.devCards) next.devCards = now.devCards;
+      // 승리 점수도 맵 기본값 그대로 두었으면 새 맵의 기본값으로 바꾼다 (섬 맵은 14점).
+      if (p.winPoints === undefined && room.winPoints === mapWinPoints(room.map.shape)) next.winPoints = mapWinPoints(shape);
       next.map.shape = shape;
     }
     if (p.mapArrange !== undefined) {
@@ -362,6 +372,14 @@ export class RoomManager {
       if (typeof p.sevenDiscard !== 'boolean') return { error: '7 버리기는 있음·없음 중에서 고르세요.' };
       next.sevenDiscard = p.sevenDiscard;
     }
+    if (p.longestRoadAward !== undefined) {
+      if (typeof p.longestRoadAward !== 'boolean') return { error: '최장 교역로는 있음·없음 중에서 고르세요.' };
+      next.longestRoadAward = p.longestRoadAward;
+    }
+    if (p.largestArmyAward !== undefined) {
+      if (typeof p.largestArmyAward !== 'boolean') return { error: '최강 기사단은 있음·없음 중에서 고르세요.' };
+      next.largestArmyAward = p.largestArmyAward;
+    }
     if (p.devCards !== undefined) {
       const n = normalizeDevCards(p.devCards);
       if (n === null) return { error: `발전 카드는 ${DEV_CARDS_MIN}~${DEV_CARDS_MAX}장 사이로 정하세요.` };
@@ -376,7 +394,7 @@ export class RoomManager {
     }
     if (p.pieceLimits !== undefined) {
       const limits = normalizePieceLimits(p.pieceLimits);
-      if (!limits) return { error: '길 5~40개, 마을 2~15개, 도시 1~12개 사이로 정하세요.' };
+      if (!limits) return { error: '길 5~40개, 마을 2~15개, 도시 1~12개, 배 5~40척 사이로 정하세요.' };
       next.pieceLimits = limits;
     }
     const same =
@@ -390,6 +408,8 @@ export class RoomManager {
       next.unlimited === room.unlimited &&
       next.diceMode === room.diceMode &&
       next.sevenDiscard === room.sevenDiscard &&
+      next.longestRoadAward === room.longestRoadAward &&
+      next.largestArmyAward === room.largestArmyAward &&
       JSON.stringify(next.pieceLimits) === JSON.stringify(room.pieceLimits) &&
       JSON.stringify(next.devMix) === JSON.stringify(room.devMix);
     if (same) return null;
@@ -425,6 +445,8 @@ export class RoomManager {
         unlimited: room.unlimited,
         diceMode: room.diceMode,
         sevenDiscard: room.sevenDiscard,
+        longestRoadAward: room.longestRoadAward,
+        largestArmyAward: room.largestArmyAward,
       },
     );
     room.phase = 'game';
