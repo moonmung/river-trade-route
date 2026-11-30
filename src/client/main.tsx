@@ -6,9 +6,13 @@ import '@fontsource-variable/hahmlet';
 import './styles.css';
 import './game.css';
 import { preloadCardArt } from './ui/art';
+import { savedArtStyle, setArtStyle } from './ui/artStyle';
+import './pixel.css';
 
 // 카드·버튼 그림(작은 webp 13장)을 미리 받아 둔다.
 preloadCardArt();
+// 이 기기에 저장된 화풍으로 시작한다 (처음 화면·대기실도 같은 화풍).
+setArtStyle(savedArtStyle());
 
 createRoot(document.getElementById('root')!).render(
   <StrictMode>

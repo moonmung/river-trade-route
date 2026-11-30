@@ -56,6 +56,11 @@ const HOP_TIME = 0.42;
 const HOP_HEIGHT = 0.95;
 /** 멈춘 뒤 합계를 보여 주는 시간 */
 export const REST_MS = 1700;
+/**
+ * 미리 계산한 굴림 기록을 이 배로 빨리 돌려 보인다. 던진 뒤 값이 나오기까지(다 멈추기까지)가 그만큼 짧아진다.
+ * 1.45 면 2초 남짓 구르던 주사위가 1.4초 안팎에 멈춘다. 부딪힘 소리·떨림도 같은 시간에 맞춰 난다.
+ */
+const PLAYBACK_SPEED = 1.45;
 export const REST_SEVEN_MS = 2300;
 const FADE_MS = 420;
 
@@ -523,7 +528,7 @@ export class DiceStage {
     const f = this.flight;
     if (!f) return;
     f.values = values;
-    const now = (performance.now() - f.start) / 1000;
+    const now = ((performance.now() - f.start) / 1000) * PLAYBACK_SPEED;
     const fixes = values.map((v, i) => faceCorrection(f.rec.top[i], v));
     // 남의 굴림은 주사위가 처음 나타날 때부터 붙여 둔다. 내 굴림은 지금 이후로 섞어도 티 나지 않는 구간을 찾는다
     // (값을 받고 날렸으면 던진 직후 빙글빙글 도는 동안이다).
@@ -551,7 +556,7 @@ export class DiceStage {
     const f = this.flight;
     if (!f) return;
     window.clearTimeout(this.settleTimer);
-    const left = this.flightLength(f) * 1000 - (performance.now() - f.start);
+    const left = (this.flightLength(f) * 1000) / PLAYBACK_SPEED - (performance.now() - f.start);
     // 화면이 가려져 그리기가 멈춰도 시간에 맞춰 끝낸다.
     this.settleTimer = window.setTimeout(() => this.settle(), Math.max(0, left));
   }
@@ -849,7 +854,7 @@ export class DiceStage {
       }
     } else if (this.flight && (this.mode === 'fly' || this.mode === 'rest' || this.mode === 'fade')) {
       const f = this.flight;
-      const t = (now - f.start) / 1000;
+      const t = ((now - f.start) / 1000) * PLAYBACK_SPEED;
       this.poseFlight(f, t);
       this.clack(f, t);
       if (f.mine) this.vibrate(f, t);

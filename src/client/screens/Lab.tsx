@@ -11,7 +11,7 @@ import { MAP_SHAPES, MAP_SHAPE_LABEL, goldenMap, mapTileCount } from '../../shar
 import type { Bundle, DevKind, Harbor, MapShape, Resource, TileDef } from '../../shared/types';
 import { mulberry32 } from '../board/art/rng';
 import type { ArtReport } from '../board/assets';
-import type { BoardRenderer, BoardSelection, BoardState, QualityMode } from '../board/BoardRenderer';
+import type { ArtStyle, BoardRenderer, BoardSelection, BoardState, QualityMode } from '../board/BoardRenderer';
 import BoardView from '../board/BoardView';
 import type { PerfRecording, PerfStats } from '../board/perf';
 import { Hand, MiniHand } from '../game/hand';
@@ -20,6 +20,7 @@ import { playerColor } from '../theme';
 import { PersonIcon } from '../ui/icons';
 import { LabGame } from '../lab/LabGame';
 import { useLocalSetting } from '../game/ui';
+import { setArtStyle } from '../ui/artStyle';
 
 // 가운데 광장을 다섯 생산 칸이 둘러싼 7칸 장면 (목재만 두 칸)
 const MINI_TILES: TileDef[] = [
@@ -71,6 +72,9 @@ function SceneLab({ onGame }: { onGame: () => void }) {
   const [buildings, setBuildings] = useState<BoardState['buildings']>([]);
   const [roads, setRoads] = useState<BoardState['roads']>([]);
   const [quality, setQuality] = useState<QualityMode>('auto');
+  const [artStyle, setLabArt] = useLocalSetting<ArtStyle>('rr.lab.art', 'paint');
+  // 3D 장면 시험에서도 보드 밖 화면(카드·글꼴)을 같은 화풍으로 보여 준다.
+  useEffect(() => setArtStyle(artStyle), [artStyle]);
   const [labels, setLabels] = useState(false);
   const [robber, setRobber] = useState<string | null>(null);
   const [motion, setMotion] = useState(true);
@@ -205,6 +209,7 @@ function SceneLab({ onGame }: { onGame: () => void }) {
         tiles={tiles}
         state={state}
         quality={quality}
+        artStyle={artStyle}
         showTileLabels={labels}
         motion={motion}
         insets={insets}
@@ -300,6 +305,13 @@ function SceneLab({ onGame }: { onGame: () => void }) {
               <option value="auto">자동</option>
               <option value="high">높음</option>
               <option value="low">낮음</option>
+            </select>
+          </label>
+          <label>
+            화풍{' '}
+            <select value={artStyle} onChange={(e) => setLabArt(e.target.value as ArtStyle)}>
+              <option value="paint">수채화</option>
+              <option value="pixel">도트</option>
             </select>
           </label>
           <label>

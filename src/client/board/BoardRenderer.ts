@@ -10,7 +10,7 @@ import { MapControls } from 'three/addons/controls/MapControls.js';
 import { RESOURCES, RESOURCE_LABEL, numberPips } from '../../shared/constants';
 import { longestRoadPath } from '../../shared/rules';
 import type { Bundle, Harbor, Resource, SeaCell, TileDef, TileKind } from '../../shared/types';
-import { GOODS_VARIANT, ROAD_DECK_TOP, SOLDIER_REACH, SOLDIER_SHOULDER, type PropKey } from './art/builders';
+import { GOODS_VARIANT, ROAD_DECK_TOP, SOLDIER_REACH, SOLDIER_SHOULDER, buildChunkyFence, type PropKey } from './art/builders';
 import { PARADE_LOWER_MS, paradeTiming, type ParadeTiming } from './parade';
 import { harborLegs } from './harborTrade';
 import { shipRoutes, type FleetRoute } from './fleet';
@@ -36,11 +36,15 @@ import {
   type Placement,
 } from './layout';
 import { hashString, mulberry32, smoothstep } from './art/rng';
-import { GLOW_SLOTS, PaintedRenderer, greyWhenLocked, paintGlow, paintLock, paintMaterial, paintTime } from './paint';
+import { GLOW_SLOTS, PaintedRenderer, greyWhenLocked, paintGlow, paintLock, paintMaterial, paintTime, paintVariant, setPaintStyle } from './paint';
 import { PerfMeter, type PerfRecording, type PerfStats } from './perf';
+import { PixelRenderer } from './pixel';
+import { flattenGroundTexture } from './groundFlat';
 
 export type HighlightKind = 'buildable' | 'placeable';
 export type QualityMode = 'auto' | 'high' | 'low';
+/** 화풍: 수채화·만화풍(paint) 또는 도트(pixel) */
+export type ArtStyle = 'paint' | 'pixel';
 
 /** 보드에서 고른 것: 타일, 꼭짓점(마을·도시 자리), 변(길 자리) */
 export interface BoardSelection {
@@ -122,6 +126,8 @@ export interface BoardOptions {
   onPerf?: (s: PerfStats) => void;
   showTileLabels?: boolean;
   quality?: QualityMode;
+  /** 화풍 (기본 수채화) */
+  style?: ArtStyle;
   /** 소품·조각이 바닥과 옆 소품에 드리우는 그림자 (기본 켬, 품질이 낮음이면 늘 끈다) */
   shadows?: boolean;
 }
@@ -206,6 +212,16 @@ const STOP_CITY = 1.26;
 const SMOKE_PUFFS = 5;
 /** 바람·양·연기만 움직일 때 프레임 간격 (약 30fps) */
 const AMBIENT_FRAME_MS = 33;
+/** 도트 화풍에서 숨기는 잔소품 (풀포기·자갈). 도트로는 1~2개짜리 점이 되어 칸 위에 뿌린 얼룩처럼 보이고 칸을 읽기 어렵게 한다. */
+/**
+ * 멀리서 볼 때 마을·도시·길·배를 키우는 기준. 화면에서 보드 한 칸(2.0)이 이보다 작게 보이면(CSS 픽셀/단위)
+ * 그 비율의 제곱근만큼 조각을 키운다 (최대 PIECE_BOOST_MAX 배). 휴대폰 기본 화면이나 줌아웃에서도 누구 것인지 한눈에 보이게 한다.
+ */
+const PIECE_BOOST_REF = 60;
+/** 해적선 둘레(배를 띄울 수 없는 바다 칸) 표시 색 */
+const PIRATE_ZONE_COLOR = '#c4362a';
+const PIECE_BOOST_MAX = 1.5;
+const PIXEL_HIDDEN_PROPS: ReadonlySet<PropKey> = new Set<PropKey>(['tuft', 'pebbles']);
 /**
  * 꼭짓점에 놓는 집(마을)·도시의 크기. 실제 보드게임 말처럼 평평한 판 위에 큼직하게 세워 멀리서도 누구 것인지 보인다.
  * 마을 집은 폭 약 0.5, 키 약 0.55 이다. 도시는 성벽 둘레가 폭 약 0.76, 깊이 약 0.64 이고 큰 탑 깃발까지 키가 약 1.0 이라
@@ -834,10 +850,22 @@ function easeInOut(t: number): number {
   return t < 0.5 ? 2 * t * t : 1 - Math.pow(-2 * t + 2, 2) / 2;
 }
 
+/** 바닥에 눕힌 ✕ 모양 (팔 길이 arm, 팔 반폭 half). 회전 0 이면 팔이 변 방향과 45° 로 엇갈린다. */
+function crossGeometry(arm: number, half: number): THREE.BufferGeometry {
+  const plus: [number, number][] = [
+    [-half, arm], [half, arm], [half, half], [arm, half], [arm, -half], [half, -half],
+    [half, -arm], [-half, -arm], [-half, -half], [-arm, -half], [-arm, half], [-half, half],
+  ];
+  const o = new THREE.Vector2();
+  const shape = new THREE.Shape(plus.map(([x, y]) => new THREE.Vector2(x, y).rotateAround(o, Math.PI / 4)));
+  return new THREE.ShapeGeometry(shape).rotateX(-Math.PI / 2);
+}
+
 export class BoardRenderer {
   readonly canvas: HTMLCanvasElement;
   private readonly renderer: THREE.WebGLRenderer;
-  private readonly painter: PaintedRenderer;
+  private painter: PaintedRenderer | PixelRenderer;
+  private style: ArtStyle;
   private readonly scene = new THREE.Scene();
   private readonly camera: THREE.OrthographicCamera;
   private readonly controls: MapControls;
@@ -911,6 +939,12 @@ export class BoardRenderer {
   private pirateParts: { mesh: THREE.InstancedMesh; tint: boolean }[] = [];
   /** 해적선이 지금 그려진 자리 (옮기면 여기서 새 칸으로 미끄러져 간다) */
   private pirateAt: { cell: string; pos: THREE.Vector3 } | null = null;
+  private pirateYaw = 0;
+  /** 해적선 둘레 표시: 붉은 육각 칸(채움·테두리)과 배를 띄울 수 없는 바닷길 여섯 곳의 ✕, 배 자리를 고를 때 뜨는 안내 */
+  private pirateZone: { group: THREE.Group; marks: THREE.InstancedMesh; shade: THREE.InstancedMesh } | null = null;
+  private pirateNote: OverlayItem | null = null;
+  /** 멀리서 볼 때 조각(마을·도시·길·배·해적선)을 키우는 배율 (1 이면 원래 크기) */
+  private pieceBoost = 1;
   private pieceParts: { mesh: THREE.InstancedMesh; tint: boolean; kind: BoardPieceKind }[] = [];
   private pieceShadow: THREE.InstancedMesh | null = null;
   private knownPieces = new Set<string>();
@@ -958,6 +992,14 @@ export class BoardRenderer {
   private lastTraderTime = 0;
   /** 소품 하나하나의 인스턴스 자리 (흔들기·톡 튀기기에 쓴다) */
   private instances: PropInstance[] = [];
+  /** 카메라가 아직 움직이는 중인지 (지난 프레임의 controls.update 결과) */
+  private cameraMoving = false;
+  /** 울타리 인스턴스 묶음과 원래 도형 (도트 화풍에서는 굵은 울타리로 바꿔 끼운다) */
+  private fences: { mesh: THREE.InstancedMesh; variant: number; base: THREE.BufferGeometry }[] = [];
+  private chunkyFences = new Map<number, THREE.BufferGeometry>();
+  /** 땅 텍스처를 쓰는 곳 (재질 map, 바닷가 모래 uniform). 도트 화풍에서는 다시 구운 단순한 땅 무늬로 바꿔 끼운다. */
+  private groundUses: { base: THREE.Texture; set: (t: THREE.Texture) => void }[] = [];
+  private flatGround = new Map<THREE.Texture, THREE.Texture>();
   private instancesByTile = new Map<string, PropInstance[]>();
   private sheep: PropInstance[] = [];
   /** 양마다 걸음 시계(초). 눌려 튀는 동안은 멈췄다가 이어 가서 튄 자리에서 다시 걷는다. */
@@ -1047,7 +1089,9 @@ export class BoardRenderer {
     this.renderer.shadowMap.type = THREE.PCFShadowMap;
     this.renderer.shadowMap.autoUpdate = false;
     this.shadowsWanted = options.shadows ?? true;
-    this.painter = new PaintedRenderer(this.renderer, this.quality === 'low' ? 0 : 4);
+    this.style = options.style ?? 'paint';
+    this.painter = this.makePainter();
+    this.applyStyleLook();
     this.canvas = this.renderer.domElement;
     this.canvas.className = 'board-canvas';
     this.canvas.setAttribute('aria-label', '3D 보드. 타일을 눌러 선택합니다.');
@@ -1151,6 +1195,7 @@ export class BoardRenderer {
     }
     this.art = art;
     this.buildGround();
+    this.applyGroundStyle();
     this.buildProps(placements);
     this.buildPiecePools();
     this.buildHighlights();
@@ -1559,7 +1604,52 @@ export class BoardRenderer {
 
   private groundMaterial(key: GroundTextureKey, fallback: string, wash = 1): THREE.MeshToonMaterial {
     const map = this.art?.ground(key) ?? null;
-    return this.own(paintMaterial({ map, color: map ? '#ffffff' : fallback, wash }));
+    const m = this.own(paintMaterial({ map, color: map ? '#ffffff' : fallback, wash }));
+    if (map) this.groundUses.push({ base: map, set: (t) => (m.map = t) });
+    return m;
+  }
+
+  /**
+   * 도트 화풍에서는 땅 텍스처를 "거의 단색 바탕에 굵은 무늬만" 남긴 사본으로 바꿔 끼운다 (groundFlat.ts).
+   * 사본은 처음 도트로 바꿀 때 한 번만 굽고, 수채화로 돌아오면 원래 텍스처를 다시 끼운다.
+   */
+  private applyGroundStyle(): void {
+    for (const use of this.groundUses) {
+      let tex = use.base;
+      if (this.style === 'pixel') {
+        let flat = this.flatGround.get(use.base);
+        if (!flat) {
+          flat = this.own(flattenGroundTexture(this.renderer, use.base));
+          this.flatGround.set(use.base, flat);
+        }
+        tex = flat;
+      }
+      use.set(tex);
+    }
+  }
+
+  /** 도트 화풍에서는 잔소품(풀포기·자갈)과 그 접촉 그림자를 숨긴다. */
+  private applyClutterStyle(): void {
+    const hide = this.style === 'pixel';
+    const done = new Set<THREE.InstancedMesh>();
+    for (const inst of this.instances) {
+      const p = inst.p;
+      if (!PIXEL_HIDDEN_PROPS.has(p.key)) continue;
+      for (const mesh of inst.parts) {
+        if (done.has(mesh)) continue;
+        done.add(mesh);
+        mesh.visible = !hide;
+      }
+      if (inst.shadow >= 0 && this.propShadows) {
+        const r = hide ? 0 : p.shadow * p.scale * 2;
+        this.propShadows.setMatrixAt(
+          inst.shadow,
+          compose(p.x + SHADOW_SHIFT.x * p.scale, p.y + 0.004, p.z + SHADOW_SHIFT.y * p.scale, p.rotY, r * (p.shadowAspect ?? 1), 1, r),
+        );
+        this.propShadows.instanceMatrix.needsUpdate = true;
+      }
+    }
+    if (done.size) this.shadowDirty = true;
   }
 
   private buildGround(): void {
@@ -1591,7 +1681,9 @@ export class BoardRenderer {
     scaleUV(landGeo, 0.5);
     // 윗면에는 빈 변마다 희끄무레한 샛길을 함께 칠한다 (따로 그리는 띠가 없어 그리기 호출이 늘지 않는다).
     const dirtTop = this.withShoreSand(this.withFootpaths(this.groundMaterial('ground_dirt', GROUND_FALLBACK.dirt)), coasts);
-    const dirtSide = this.own(paintMaterial({ color: '#9a7752', map: this.art?.ground('ground_dirt') ?? null }));
+    const dirtSideMap = this.art?.ground('ground_dirt') ?? null;
+    const dirtSide = this.own(paintMaterial({ color: '#9a7752', map: dirtSideMap }));
+    if (dirtSideMap) this.groundUses.push({ base: dirtSideMap, set: (t) => (dirtSide.map = t) });
     const landMesh = new THREE.Mesh(landGeo, [dirtTop, dirtSide]);
     landMesh.userData.ground = true;
     this.scene.add(landMesh);
@@ -1996,6 +2088,7 @@ export class BoardRenderer {
       uSandMap: { value: sandMap ?? white },
       uSandTint: { value: new THREE.Color(sandMap ? '#ffffff' : GROUND_FALLBACK.sand) },
     };
+    if (sandMap) this.groundUses.push({ base: sandMap, set: (t) => (uniforms.uSandMap.value = t) });
     const base = m.onBeforeCompile;
     m.onBeforeCompile = (shader, renderer) => {
       base.call(m, shader, renderer);
@@ -2071,6 +2164,7 @@ export class BoardRenderer {
       for (const part of template.parts) {
         const mesh = new THREE.InstancedMesh(part.geometry, part.material, list.length);
         if (key === 'sheep') mesh.userData.moving = true;
+        if (key === 'fence' && template.parts.length === 1) this.fences.push({ mesh, variant, base: part.geometry });
         list.forEach((p, i) =>
           mesh.setMatrixAt(i, compose(p.x, p.y, p.z, p.rotY, p.scale * (p.stretch ?? 1), p.scale * (p.sy ?? 1), p.scale)),
         );
@@ -2080,6 +2174,7 @@ export class BoardRenderer {
       }
       list.forEach((p, i) => this.instances.push({ p, parts: meshes, index: i, shadow: -1 }));
     }
+    this.applyFenceStyle();
     // 미리 구운 접촉 그림자: 모든 소품을 한 번의 그리기 호출로 처리한다.
     const shadowed = placements.filter((p) => p.shadow > 0);
     const quad = this.own(new THREE.PlaneGeometry(1, 1).rotateX(-Math.PI / 2));
@@ -2126,6 +2221,7 @@ export class BoardRenderer {
       return Math.max(0.14, Math.min(0.36, edge - 0.08, clear - 0.02));
     });
     this.kilnTops = placements.filter((p) => p.key === 'kiln').map((p) => new THREE.Vector3(p.x, p.y + 0.45 * p.scale, p.z));
+    this.applyClutterStyle();
   }
 
   /**
@@ -2137,6 +2233,7 @@ export class BoardRenderer {
     const art = this.art!;
     const nv = this.geo.vertices.length;
     const ne = this.geo.edges.length;
+    const marked = new Map<THREE.Material, THREE.Material>();
     const pools: [BoardPieceKind, PropKey, number][] = [
       ['village', 'house', nv],
       ['city', 'city', nv],
@@ -2158,9 +2255,16 @@ export class BoardRenderer {
     }
     for (const [kind, key, capacity] of pools) {
       // 플레이어 조각은 기사단 동상이 선 칸 가장자리에 있어도 제 색을 지킨다.
+      // 조각 표시(mark)를 단 재질로 그려 도트 화풍에서 조각 둘레에 짙은 외곽선이 생기게 한다.
       const template = art.prop(key, 0, true);
       for (const part of template.parts) {
-        const mesh = new THREE.InstancedMesh(part.geometry, part.material, capacity);
+        let material = marked.get(part.material);
+        if (!material) {
+          const v = paintVariant(part.material, { mark: true });
+          material = v === part.material ? v : this.own(v);
+          marked.set(part.material, material);
+        }
+        const mesh = new THREE.InstancedMesh(part.geometry, material, capacity);
         mesh.count = 0;
         if (part.tint) {
           for (let i = 0; i < capacity; i++) mesh.setColorAt(i, new THREE.Color('#ffffff'));
@@ -2210,6 +2314,7 @@ export class BoardRenderer {
       this.seaCellRing.renderOrder = 3;
       this.seaCellRing.frustumCulled = false;
       this.scene.add(this.seaCellRing);
+      this.buildPirateZone(ringGeo, fillGeo);
     }
     const flashShape = new THREE.Shape().setFromPoints(hexPoints(HEX_RADIUS + 0.07));
     flashShape.holes.push(new THREE.Path().setFromPoints(hexPoints(HEX_RADIUS - 0.16)));
@@ -2411,6 +2516,78 @@ export class BoardRenderer {
     m.edge.visible = true;
   }
 
+  /** 해적선 둘레 표시를 만든다 (섬 맵만). 해적선이 없으면 숨겨 둔다. */
+  private buildPirateZone(ringGeo: THREE.BufferGeometry, fillGeo: THREE.BufferGeometry): void {
+    const group = new THREE.Group();
+    const basic = (opacity: number, color = PIRATE_ZONE_COLOR) =>
+      this.own(new THREE.MeshBasicMaterial({ color, transparent: true, opacity, depthWrite: false, toneMapped: false }));
+    const fill = new THREE.Mesh(fillGeo, basic(0.24));
+    fill.renderOrder = 2;
+    const ring = new THREE.Mesh(ringGeo, basic(0.9));
+    ring.renderOrder = 3;
+    // ✕ 표: 짙은 그늘 위에 붉은 ✕ 를 겹쳐 밝은 물 위에서도 또렷하게 한다.
+    const shade = new THREE.InstancedMesh(this.own(crossGeometry(0.2, 0.06)), basic(0.55, '#2a1f33'), 6);
+    const marks = new THREE.InstancedMesh(this.own(crossGeometry(0.16, 0.034)), basic(1), 6);
+    shade.renderOrder = 4;
+    marks.renderOrder = 5;
+    for (const m of [shade, marks]) {
+      m.count = 0;
+      m.frustumCulled = false;
+    }
+    group.add(fill, ring, shade, marks);
+    group.visible = false;
+    this.scene.add(group);
+    this.pirateZone = { group, marks, shade };
+
+    const el = document.createElement('div');
+    el.className = 'pirate-note';
+    el.textContent = '해적선 둘레에는 배를 띄울 수 없어요';
+    el.style.display = 'none';
+    this.overlay.appendChild(el);
+    this.pirateNote = { el, world: new THREE.Vector3(), anchor: 'translate(-50%, -100%)' };
+  }
+
+  /**
+   * 해적선이 선 바다 칸을 붉게 칠하고, 그 칸 둘레 여섯 바닷길(배를 띄우거나 옮길 수 없는 곳)에 ✕ 를 그린다.
+   * 배 자리를 고르는 중(배 짓기·옮기기, 시작 배)이면 해적선 위에 안내 쪽지를 띄운다.
+   */
+  private syncPirateZone(): void {
+    const zone = this.pirateZone;
+    if (!zone || !this.net) return;
+    const id = this.state.pirate;
+    const cell = id ? this.net.cellMap[id] : undefined;
+    if (!id || !cell) {
+      zone.group.visible = false;
+      if (this.pirateNote) this.pirateNote.el.style.display = 'none';
+      return;
+    }
+    const c = tileCenter(cell, this.metrics);
+    zone.group.visible = true;
+    for (const child of zone.group.children) {
+      if (child === zone.marks || child === zone.shade) continue;
+      child.position.set(c.x, FLEET_Y + 0.012, c.z);
+    }
+    let n = 0;
+    for (const edgeId of this.net.cellEdges[id] ?? []) {
+      const sp = this.shipSpot(edgeId);
+      if (!sp || n >= 6) continue;
+      zone.shade.setMatrixAt(n, compose(sp.mid.x, FLEET_Y + 0.02, sp.mid.z, sp.angle, 1, 1, 1));
+      zone.marks.setMatrixAt(n, compose(sp.mid.x, FLEET_Y + 0.024, sp.mid.z, sp.angle, 1, 1, 1));
+      n++;
+    }
+    for (const m of [zone.marks, zone.shade]) {
+      m.count = n;
+      m.instanceMatrix.needsUpdate = true;
+    }
+    if (this.pirateNote) {
+      const hl = this.state.highlights;
+      const choosingShip = !!(hl?.shipEdges?.length || this.state.movingShip);
+      // 해적선을 가리지 않게 육각 칸 위쪽 끝 너머에 띄운다.
+      this.pirateNote.world.set(c.x, FLEET_Y + 0.3, c.z - HEX_RADIUS * 1.05);
+      this.pirateNote.el.style.display = choosingShip ? '' : 'none';
+    }
+  }
+
   /** 해적선 그리기: 처음에는 제자리에 두고, 칸이 바뀌면 옛 자리에서 새 칸으로 물결을 타며 미끄러져 간다. */
   private syncPirate(): void {
     if (!this.pirateParts.length || !this.net) return;
@@ -2443,8 +2620,9 @@ export class BoardRenderer {
 
   private placePirate(at: THREE.Vector3, yaw: number): void {
     // 플레이어 배보다 한 둘레 크게, 조금 기울여 띄운다.
+    this.pirateYaw = yaw;
     tmpQ.setFromAxisAngle(yAxis, yaw || 0.6).multiply(tmpQ2.setFromAxisAngle(xAxis, 0.05));
-    tmpM.compose(at, tmpQ, tmpS.setScalar(FLEET_SCALE * 1.35));
+    tmpM.compose(at, tmpQ, tmpS.setScalar(FLEET_SCALE * 1.35 * this.pieceBoost));
     for (const p of this.pirateParts) {
       p.mesh.setMatrixAt(0, tmpM);
       p.mesh.count = 1;
@@ -2568,7 +2746,7 @@ export class BoardRenderer {
       if (i >= mesh.instanceMatrix.count || f.pts.length < 2) continue;
       const { pos, yaw, roll } = this.fleetPose(f, now);
       tmpQ.setFromAxisAngle(yAxis, yaw).multiply(tmpQ2.setFromAxisAngle(xAxis, roll));
-      tmpM.compose(pos, tmpQ, tmpS.setScalar(FLEET_SCALE));
+      tmpM.compose(pos, tmpQ, tmpS.setScalar(FLEET_SCALE * this.pieceBoost));
       mesh.setMatrixAt(i, tmpM);
       if (tinted) mesh.setColorAt(i, color.set(this.playerColor(f.route.colorIndex)));
       i++;
@@ -2869,6 +3047,7 @@ export class BoardRenderer {
     this.syncHarbors();
     this.syncRobber();
     this.syncPirate();
+    this.syncPirateZone();
     this.syncClaims();
     this.updateHighlights();
     // 새로 띄운 표식은 다음 그림을 기다리지 않고 바로 제자리에 놓는다 (화면 구석에 잠깐 비치지 않게).
@@ -2942,7 +3121,9 @@ export class BoardRenderer {
           const t0 = joins(e.a, r.owner) ? 0 : gap;
           const t1 = joins(e.b, r.owner) ? 1 : 1 - gap;
           const mid = ew.a.clone().lerp(ew.b, (t0 + t1) / 2);
-          part.mesh.setMatrixAt(i, compose(mid.x, PLATFORM_TOP + 0.004, mid.z, ew.angle, ew.length * (t1 - t0) * g, Math.max(0.01, g), 1));
+          // 멀리서 볼 때는 판자를 길이는 그대로 두고 폭·두께만 키운다 (이음목과 어긋나지 않게).
+          const pb = this.pieceBoost;
+          part.mesh.setMatrixAt(i, compose(mid.x, PLATFORM_TOP + 0.004, mid.z, ew.angle, ew.length * (t1 - t0) * g, Math.max(0.01, g) * pb, pb));
           if (part.tint) part.mesh.setColorAt(i, tint(r.colorIndex, `r:${r.edgeId}`));
           i++;
         }
@@ -2958,7 +3139,8 @@ export class BoardRenderer {
             const p = this.vertexWorld(v);
             const road = this.state.roads.find((r) => r.owner === owner);
             if (!p || !road) continue;
-            part.mesh.setMatrixAt(i, compose(p.x, PLATFORM_TOP + 0.004, p.z, 0, 1, 1, 1));
+            const pb = this.pieceBoost;
+            part.mesh.setMatrixAt(i, compose(p.x, PLATFORM_TOP + 0.004, p.z, 0, pb, pb, pb));
             if (part.tint) part.mesh.setColorAt(i, tint(road.colorIndex, `v:${v}`));
             i++;
           }
@@ -2969,7 +3151,7 @@ export class BoardRenderer {
         for (const b of list) {
           const p = this.vertexWorld(b.vertexId);
           if (!p || i >= part.mesh.instanceMatrix.count) continue;
-          const sc = base * (this.growing.get(`b:${b.vertexId}`) ?? 1);
+          const sc = base * (this.growing.get(`b:${b.vertexId}`) ?? 1) * this.pieceBoost;
           part.mesh.setMatrixAt(i, compose(p.x, TILE_TOP - 0.03, p.z, this.vertexYaw(b.vertexId), sc, sc, sc));
           if (part.tint) part.mesh.setColorAt(i, tint(b.colorIndex, `b:${b.vertexId}`));
           i++;
@@ -3624,7 +3806,8 @@ export class BoardRenderer {
       const el = document.createElement('div');
       el.className = `harbor-label ${h.resource ? `harbor-res harbor-${h.resource}` : 'harbor-any'}`;
       // 앞에 아이콘(자원, 3:1 은 물음표)만 두고 비율을 쓴다. 이름은 마우스를 올리면 나온다.
-      el.innerHTML = `${this.options.harborIcon?.(h.resource) ?? ''}<b>${h.resource ? '2:1' : '3:1'}</b>`;
+      el.dataset.res = h.resource ?? '';
+      el.innerHTML = this.harborLabelHtml(h.resource);
       el.title = h.resource ? `해상 교역로: ${RESOURCE_LABEL[h.resource]} 2장 → 원하는 자원 1장` : '해상 교역로: 같은 자원 3장 → 원하는 자원 1장';
       this.overlay.appendChild(el);
       this.harborLabels.push({ el, world: s.dock.clone().addScaledVector(s.n, 0.42).setY(0.36), anchor: 'translate(-50%, -50%) scale(var(--tz, 1))' });
@@ -3673,6 +3856,8 @@ export class BoardRenderer {
       const key = `${n}:${locked}`;
       if (item.el.dataset.key !== key) {
         item.el.dataset.key = key;
+        // 숫자 (도트 화풍에서 글자 모양마다 다른 좌우 여백을 맞출 때 쓴다: pixel.css)
+        item.el.dataset.n = String(n);
         item.el.className = `num-token${n === 6 || n === 8 ? ' num-hot' : ''}${locked ? ' num-locked' : ''}`;
         // 바깥 요소는 자리(transform)만 맡고, 원판과 튀는 연출은 안쪽 요소가 맡는다 (scale 연출이 자리까지 늘리지 않게).
         item.el.innerHTML = `<span class="num-face"><b>${n}</b><i>${'•'.repeat(numberPips(n))}</i></span>${locked ? LOCK_SVG : ''}`;
@@ -4943,6 +5128,97 @@ export class BoardRenderer {
     this.requestRender();
   }
 
+  private makePainter(): PaintedRenderer | PixelRenderer {
+    return this.style === 'pixel' ? new PixelRenderer(this.renderer) : new PaintedRenderer(this.renderer, this.quality === 'low' ? 0 : 4);
+  }
+
+  /**
+   * 화풍에 맞춰 재질·그림자를 바꾼다. 도트에서는
+   * - 그림자를 딱딱한 그림자(Basic)로 그린다. 부드러운 그림자(PCF)는 화면 픽셀마다 다른 잡음으로 샘플을 돌려서,
+   *   보드를 끌 때마다 그림자 가장자리 도트가 깜빡인다. 딱딱한 그림자는 도트 격자에 붙어 움직이지 않는다.
+   * - 물감 얼룩을 끄고 음영을 세 단계로 줄인다 (paint.ts setPaintStyle).
+   */
+  private applyStyleLook(): void {
+    setPaintStyle(this.style);
+    this.applyFenceStyle();
+    this.applyClutterStyle();
+    this.applyGroundStyle();
+    const type = this.style === 'pixel' ? THREE.BasicShadowMap : THREE.PCFShadowMap;
+    if (this.renderer.shadowMap.type !== type) {
+      // 그림자 맵을 다시 그릴 때 three.js 가 새 형식으로 맵을 만들고 재질을 다시 컴파일한다.
+      this.renderer.shadowMap.type = type;
+      this.shadowDirty = true;
+    }
+  }
+
+  /**
+   * 도트 화풍에서는 울타리를 굵은 울타리로 바꿔 끼운다. 기본 확대에서 가는 가로대가 도트 사이에 끼어 점선처럼 끊기기 때문이다.
+   * 수채화로 돌아오면 원래 도형으로 되돌린다.
+   */
+  private applyFenceStyle(): void {
+    for (const f of this.fences) {
+      let geo = f.base;
+      if (this.style === 'pixel') {
+        let chunky = this.chunkyFences.get(f.variant);
+        if (!chunky) {
+          chunky = this.own(buildChunkyFence(f.variant)[0].geometry);
+          this.chunkyFences.set(f.variant, chunky);
+        }
+        geo = chunky;
+      }
+      if (f.mesh.geometry !== geo) {
+        f.mesh.geometry = geo;
+        f.mesh.computeBoundingSphere();
+        this.shadowDirty = true;
+      }
+    }
+  }
+
+  private harborLabelHtml(resource: Resource | null): string {
+    return `${this.options.harborIcon?.(resource) ?? ''}<b>${resource ? '2:1' : '3:1'}</b>`;
+  }
+
+  /** 교역로 표지의 자원 그림을 다시 그린다 (화풍이 바뀌거나 도트 그림이 준비되었을 때). */
+  refreshHarborIcons(): void {
+    for (const l of this.harborLabels) {
+      const res = (l.el.dataset.res || null) as Resource | null;
+      const html = this.harborLabelHtml(res);
+      if (l.el.innerHTML !== html) l.el.innerHTML = html;
+    }
+  }
+
+  /**
+   * 화면에서 보드가 작게 보일수록 조각을 키운다 (0.05 단위로 끊어 확대하는 동안 너무 자주 다시 놓지 않는다).
+   * 승리 연출의 길 위 카메라에서는 부르지 않는다 (그때는 원래 크기).
+   */
+  private applyPieceBoost(pxPerUnit: number): void {
+    const raw = Math.sqrt(PIECE_BOOST_REF / Math.max(1, pxPerUnit));
+    const boost = Math.round(Math.min(PIECE_BOOST_MAX, Math.max(1, raw)) * 20) / 20;
+    if (boost === this.pieceBoost) return;
+    this.pieceBoost = boost;
+    if (!this.ready) return;
+    this.updatePieceInstances();
+    if (this.pirateAt && !this.anims.length) this.placePirate(this.pirateAt.pos, this.pirateYaw);
+    this.requestRender();
+  }
+
+  /** 화풍을 바꾼다 (그리는 방식만 바뀌고 장면은 그대로다). */
+  setStyle(style: ArtStyle): void {
+    if (style === this.style) return;
+    this.style = style;
+    this.painter.dispose();
+    this.painter = this.makePainter();
+    this.applyStyleLook();
+    this.pixelStep = 0;
+    this.perf.resetRecent();
+    const ratio = this.pixelRatioTarget();
+    this.renderer.setPixelRatio(ratio);
+    this.renderer.setSize(this.width, this.height, false);
+    this.painter.setSize(this.width, this.height, ratio);
+    this.drawNow();
+    this.requestRender();
+  }
+
   setQuality(mode: QualityMode): void {
     this.quality = mode;
     this.applyShadows();
@@ -5069,6 +5345,8 @@ export class BoardRenderer {
   }
 
   private pixelRatioTarget(): number {
+    // 도트 화풍은 작은 버퍼에 그려 키우므로 캔버스는 기기 해상도 그대로 둔다 (도트 크기가 품질에 따라 바뀌지 않게).
+    if (this.style === 'pixel') return PixelRenderer.pixelRatio();
     const dpr = window.devicePixelRatio || 1;
     if (this.quality === 'low') return Math.min(dpr, 1);
     const max = Math.min(dpr, 2);
@@ -5159,6 +5437,8 @@ export class BoardRenderer {
   }
 
   private onControlsChange = (): void => {
+    // 휠 확대처럼 그리기 틀 밖에서 카메라가 바뀌어도 다음 프레임부터 미끄러짐이 끝날 때까지 제한 없이 그린다.
+    this.cameraMoving = true;
     this.clampTarget();
     this.requestRender();
     // 보드를 실제로 끌어 움직이면 마우스 올림 표시와 알림을 닫는다 (위치가 맞지 않게 되므로).
@@ -5382,7 +5662,9 @@ export class BoardRenderer {
     this.rafId = 0;
     if (this.disposed) return;
     // 바람·양·연기만 움직이는 동안에는 초당 30번 정도만 그린다 (배터리를 아낀다).
-    const busy = this.interacting || this.anims.length > 0 || this.tokens.length > 0 || this.sparkles.length > 0 || this.bouncing.size > 0;
+    // 카메라가 움직이는 동안(끌다 놓은 뒤 미끄러짐, 휠 확대가 부드럽게 멈추는 구간 포함)은 제한 없이 그린다.
+    const busy =
+      this.interacting || this.cameraMoving || this.anims.length > 0 || this.tokens.length > 0 || this.sparkles.length > 0 || this.bouncing.size > 0;
     const ambient = this.motion && this.ready && !document.hidden;
     if (!busy && ambient && now - this.lastAmbient < AMBIENT_FRAME_MS) {
       this.rafId = requestAnimationFrame(this.frame);
@@ -5410,6 +5692,7 @@ export class BoardRenderer {
     if (this.ready && (ambient || this.bouncing.size) && this.updateMotion(now)) animating = true;
     // 승리 연출 중에는 연출이 카메라를 직접 옮긴다 (조작 잔여 움직임이 끼어들지 않게 컨트롤을 쉰다).
     const moving = this.victory ? false : this.controls.update();
+    this.cameraMoving = moving;
     const t0 = performance.now();
     this.renderer.info.reset();
     this.flushShadows();
@@ -5429,7 +5712,7 @@ export class BoardRenderer {
 
   /** 자동 품질: 움직이는 동안 평균 프레임이 30fps 를 못 넘기면 내부 해상도부터 낮춘다. */
   private autoQuality(): void {
-    if (this.quality !== 'auto') return;
+    if (this.quality !== 'auto' || this.style === 'pixel') return;
     const avg = this.perf.recentAvg(45);
     if (avg !== null && avg > 36 && this.pixelStep < 3) {
       const before = this.pixelRatioTarget();
@@ -5491,6 +5774,7 @@ export class BoardRenderer {
         this.overlayScale = tz;
         this.overlay.style.setProperty('--tz', String(tz));
       }
+      this.applyPieceBoost(pxPerUnit);
     }
     if (this.tileLabelsVisible) this.tileLabels.forEach(place);
     this.numberTokens.forEach(place);
@@ -5498,6 +5782,7 @@ export class BoardRenderer {
     this.badges.forEach(place);
     this.floating.forEach(place);
     this.pins.forEach(place);
+    if (this.pirateNote && this.pirateNote.el.style.display !== 'none') place(this.pirateNote);
   }
 
   dispose(): void {

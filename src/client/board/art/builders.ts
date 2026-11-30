@@ -1364,28 +1364,38 @@ export function buildSheep(variant = 0): PropPart[] {
   return k.build(0.1, 0.72);
 }
 
-/** 나무 울타리 한 칸 (길이 0.6): 기둥 셋, 가로대 둘 */
-export function buildFence(seed = 1): PropPart[] {
+/**
+ * 나무 울타리 한 칸 (길이 0.6): 기둥 셋, 가로대 둘.
+ * chunky: 도트 화풍용 굵은 울타리 — 굵은 기둥 셋에 굵은 가로대 하나. 기본 확대에서 도트 하나가 약 0.045 라
+ * 가는 가로대(0.022)는 도트 사이에 끼어 점선처럼 끊기므로, 가로대를 도트 하나 넘게 굵게 하고 둘을 하나로 합친다.
+ */
+export function buildFence(seed = 1, chunky = false): PropPart[] {
   const rand = mulberry32(seed);
   const k = new Kit();
   const L = 0.6;
+  const postR = chunky ? 0.03 : 0.014;
   for (let i = 0; i < 3; i++) {
     const h = 0.17 + rand() * 0.035;
-    k.add('wood', cyl(0.014, 0.017, h, 6), {
+    k.add('wood', cyl(postR, postR + 0.003, h, 6), {
       position: [-L / 2 + (i * L) / 2, h / 2, 0],
       rotation: [(rand() - 0.5) * 0.14, 0, (rand() - 0.5) * 0.14],
       color: '#8a6238',
       uv: 'native',
     });
   }
-  for (const y of [0.075, 0.135]) {
-    k.add('wood', box(L + 0.05, 0.022, 0.016), {
-      position: [0, y + (rand() - 0.5) * 0.012, 0.014],
+  for (const y of chunky ? [0.11] : [0.075, 0.135]) {
+    k.add('wood', box(L + 0.05, chunky ? 0.058 : 0.022, chunky ? 0.03 : 0.016), {
+      position: [0, y + (rand() - 0.5) * 0.012, chunky ? 0.02 : 0.014],
       rotation: [0, 0, (rand() - 0.5) * 0.06],
       color: new THREE.Color('#9a6e40').multiplyScalar(0.9 + rand() * 0.15),
     });
   }
   return k.build(0.1, 0.7);
+}
+
+/** buildProp 과 같은 씨앗으로 만든 도트 화풍용 굵은 울타리 */
+export function buildChunkyFence(variant = 0): PropPart[] {
+  return buildFence(variant * 101 + 7, true);
 }
 
 /** 물 여물통 */

@@ -1088,6 +1088,51 @@
   pointer-events: none;
 }
 
+/* [기록] 단추와 화풍 바꾸기 단추를 한 줄로 */
+.feed-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  pointer-events: none;
+}
+
+/* 화풍 바꾸기: 수채화 | 도트 두 칸짜리 알약. 고른 쪽이 남색으로 칠해진다. */
+.art-toggle {
+  pointer-events: auto;
+  display: inline-flex;
+  border: 1.5px solid rgba(58, 42, 31, 0.7);
+  border-radius: 999px;
+  overflow: hidden;
+  background-color: var(--parchment-hi);
+  box-shadow: 0 2px 6px rgba(30, 20, 10, 0.25);
+}
+
+.art-toggle button {
+  border: 0;
+  margin: 0;
+  padding: 3px 9px;
+  background: transparent;
+  color: var(--ink);
+  font: inherit;
+  font-size: 0.78rem;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.art-toggle button + button {
+  border-left: 1.5px solid rgba(58, 42, 31, 0.45);
+}
+
+.art-toggle button.is-on {
+  background-color: var(--river);
+  color: #fbf3e1;
+}
+
+.turn-feed-compact .art-toggle button {
+  padding: 2px 7px;
+  font-size: 0.7rem;
+}
+
 .feed-open {
   pointer-events: auto;
   display: inline-flex;

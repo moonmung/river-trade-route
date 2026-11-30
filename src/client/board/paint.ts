@@ -87,12 +87,22 @@ export function paintNoise(): THREE.DataTexture {
 let rampTexture: THREE.DataTexture | null = null;
 
 /** 빛의 세기를 네 단계로 끊는 음영표 (그늘 → 반그늘 → 볕 → 정면 볕) */
+const RAMP_PAINT = [70, 130, 205, 255];
+/**
+ * 도트 화풍의 음영표: 그늘 · 중간 · 밝은 면 세 단계 (볕과 정면 볕을 하나로 합친다).
+ * 도트에서는 한 면 안에 단계가 많으면 얼룩처럼 보여서, 도트 그림처럼 면마다 세 가지 밝기로만 칠한다.
+ */
+const RAMP_PIXEL = [78, 150, 235, 235];
+
+function fillRamp(data: Uint8Array, levels: readonly number[]): void {
+  levels.forEach((l, i) => data.set([l, l, l, 255], i * 4));
+}
+
 function toonRamp(): THREE.DataTexture {
   if (rampTexture) return rampTexture;
-  const levels = [70, 130, 205, 255];
-  const data = new Uint8Array(levels.length * 4);
-  levels.forEach((l, i) => data.set([l, l, l, 255], i * 4));
-  const tex = new THREE.DataTexture(data, levels.length, 1, THREE.RGBAFormat);
+  const data = new Uint8Array(RAMP_PAINT.length * 4);
+  fillRamp(data, paintStyle.style === 'pixel' ? RAMP_PIXEL : RAMP_PAINT);
+  const tex = new THREE.DataTexture(data, RAMP_PAINT.length, 1, THREE.RGBAFormat);
   tex.magFilter = THREE.NearestFilter;
   tex.minFilter = THREE.NearestFilter;
   tex.generateMipmaps = false;
@@ -108,6 +118,25 @@ function toonRamp(): THREE.DataTexture {
  * 보드 밖 물은 재질이 아니라 배경색이라 BoardRenderer 의 WATER_COLOR 를 같은 비율로 따로 맞춰 둔다.
  */
 export const PAINT_SATURATION = 1.3;
+
+/**
+ * 화풍에 따라 모든 재질이 함께 바꾸는 값. setPaintStyle 로만 바꾼다.
+ * - wash: 물감 얼룩 세기 배율. 도트에서는 끈다 (면 안의 얼룩이 색 단계 줄이기를 거치면 지저분한 점이 된다).
+ */
+export const paintStyle = {
+  style: 'paint' as 'paint' | 'pixel',
+  wash: { value: 1 },
+};
+
+/** 화풍을 바꾼다: 물감 얼룩과 음영 단계를 모든 재질에 한 번에 적용한다 (셰이더를 다시 만들지 않는다). */
+export function setPaintStyle(style: 'paint' | 'pixel'): void {
+  paintStyle.style = style;
+  paintStyle.wash.value = style === 'pixel' ? 0 : 1;
+  if (rampTexture) {
+    fillRamp(rampTexture.image.data as Uint8Array, style === 'pixel' ? RAMP_PIXEL : RAMP_PAINT);
+    rampTexture.needsUpdate = true;
+  }
+}
 
 /** 바람 흔들림에 쓰는 시간(초). BoardRenderer 가 움직임을 켜 둔 동안 매 프레임 올린다. 모든 재질이 같은 값을 본다. */
 export const paintTime = { value: 0 };
@@ -225,6 +254,11 @@ export interface PaintOptions {
    * 날아가는 생산물처럼 칸 위에서도 제 색을 지켜야 하는 것은 끈다.
    */
   lock?: boolean;
+  /**
+   * 플레이어 조각(마을·도시·길) 표시. 화면 밖 버퍼의 알파에 0.5 를 적어 두면 도트 후처리가 조각 둘레에 짙은 외곽선을 긋는다
+   * (노란 조각이 밀밭에, 갈색 조각이 흙 위에 묻히지 않게). 수채화 후처리는 알파를 보지 않는다.
+   */
+  mark?: boolean;
 }
 
 const optionsOf = new WeakMap<THREE.Material, PaintOptions>();
@@ -249,10 +283,13 @@ export function paintMaterial(o: PaintOptions = {}): THREE.MeshToonMaterial {
   const wash = o.wash ?? 1;
   const sway = o.sway ?? 0;
   const lock = o.lock ?? true;
+  const mark = o.mark ?? false;
   if (sway > 0) m.defines = { ...(m.defines ?? {}), PAINT_SWAY: '' };
+  if (mark) m.defines = { ...(m.defines ?? {}), PAINT_MARK: '' };
   m.onBeforeCompile = (shader) => {
     shader.uniforms.uPaintNoise = { value: paintNoise() };
     shader.uniforms.uPaintWash = { value: wash };
+    shader.uniforms.uPaintWashScale = paintStyle.wash;
     shader.uniforms.uPaintSaturation = { value: PAINT_SATURATION };
     shader.uniforms.uTime = paintTime;
     shader.uniforms.uSway = { value: sway };
@@ -279,7 +316,7 @@ export function paintMaterial(o: PaintOptions = {}): THREE.MeshToonMaterial {
     shader.fragmentShader = shader.fragmentShader
       .replace(
         '#include <common>',
-        `#include <common>\nuniform sampler2D uPaintNoise;\nuniform float uPaintWash;\nuniform float uPaintSaturation;\nvarying vec3 vPaintWorld;${lock ? LOCK_UNIFORMS : ''}`,
+        `#include <common>\nuniform sampler2D uPaintNoise;\nuniform float uPaintWash;\nuniform float uPaintWashScale;\nuniform float uPaintSaturation;\nvarying vec3 vPaintWorld;${lock ? LOCK_UNIFORMS : ''}`,
       )
       .replace(
         '#include <color_fragment>',
@@ -288,14 +325,15 @@ export function paintMaterial(o: PaintOptions = {}): THREE.MeshToonMaterial {
   vec2 paintUv = vPaintWorld.xz + vPaintWorld.y * vec2( 0.37, -0.29 );
   float washLow = texture2D( uPaintNoise, paintUv * 0.08 ).g;
   float washMid = texture2D( uPaintNoise, paintUv * 0.31 + 0.5 ).g;
-  diffuseColor.rgb *= 1.0 + uPaintWash * ( ( washLow - 0.5 ) * 0.24 + ( washMid - 0.5 ) * 0.14 );
+  diffuseColor.rgb *= 1.0 + uPaintWash * uPaintWashScale * ( ( washLow - 0.5 ) * 0.24 + ( washMid - 0.5 ) * 0.14 );
   // 채도: 밝기는 두고 색만 밝기 축에서 더 멀리 민다.
   float paintLuma = dot( diffuseColor.rgb, vec3( 0.2126, 0.7152, 0.0722 ) );
   diffuseColor.rgb = max( mix( vec3( paintLuma ), diffuseColor.rgb, uPaintSaturation ), 0.0 );`,
       );
     if (lock) shader.fragmentShader = shader.fragmentShader.replace('#include <opaque_fragment>', LOCK_FRAGMENT);
+    if (mark) shader.fragmentShader = shader.fragmentShader.replace('#include <opaque_fragment>', '#include <opaque_fragment>\n  gl_FragColor.a = 0.5;');
   };
-  const cacheKey = `paint-v4${sway > 0 ? '-sway' : ''}${lock ? '-lock' : ''}`;
+  const cacheKey = `paint-v5${sway > 0 ? '-sway' : ''}${lock ? '-lock' : ''}${mark ? '-mark' : ''}`;
   m.customProgramCacheKey = () => cacheKey;
   return m;
 }
