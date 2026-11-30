@@ -26,7 +26,7 @@ export const DEV_ART: Record<DevKind, string> = {
  * 배: 물결 위의 작은 돛배 (섬 맵). 그림 파일 대신 SVG 를 바로 넣는다.
  * 다른 카드 그림처럼 투명 바탕에 옅은 물감 번짐과 갈색 먹선으로 그린다.
  */
-const SHIP_SVG = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256">
+const SHIP_SVG = `<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 256 256">
 <ellipse cx="128" cy="206" rx="104" ry="20" fill="#8cc7cf" opacity=".55"/>
 <path d="M30 204c16-8 30-8 46 0s30 8 46 0 30-8 46 0 30 8 46 0 24-6 34-2" fill="none" stroke="#5f9fb2" stroke-width="7" stroke-linecap="round"/>
 <path d="M44 152h170l-22 40c-3 6-9 9-16 9H86c-7 0-13-3-17-9z" fill="#9a6a3c" stroke="#4a3020" stroke-width="6" stroke-linejoin="round"/>
@@ -40,7 +40,7 @@ const SHIP_SVG = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256">
 export const SHIP_ART = `data:image/svg+xml,${encodeURIComponent(SHIP_SVG)}`;
 
 /** 금광 (섬 맵): 반짝이는 금덩이 셋. 다른 카드 그림처럼 투명 바탕에 갈색 먹선으로 그린다. */
-const GOLD_SVG = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256">
+const GOLD_SVG = `<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 256 256">
 <ellipse cx="128" cy="200" rx="92" ry="18" fill="#b9975a" opacity=".35"/>
 <path d="M44 188l22-62 54-12 26 52-18 34z" fill="#e8b93a" stroke="#4a3020" stroke-width="7" stroke-linejoin="round"/>
 <path d="M66 126l20 26 34-38" fill="none" stroke="#f8de7e" stroke-width="7" stroke-linecap="round" stroke-linejoin="round"/>
