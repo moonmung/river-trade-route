@@ -2,7 +2,7 @@
 // 모양마다 "황금 배치"를 하나씩 둔다: 땅 종류, 숫자 패, 교역로 자원이 모두 정해진 기준 배치다.
 // 황금 배치는 같은 땅끼리 변을 맞대지 않고 6·8과 같은 숫자끼리 이웃하지 않으며 자원마다 나올 확률(숫자 패의 점)이 고르게 나뉘도록 짰다.
 // 섞기는 같은 모양에서 광장 자리만 두고 땅·숫자·교역로 자원을 게임마다 새로 섞는다.
-import { assignNumbers, boardFor, harborsFor, HARBOR_KINDS, INNER_HARBOR_KINDS, innerHarborsFor, seaCellId, tileCenterUnit, type Board } from './board';
+import { assignNumbers, boardFor, harborsFor, HARBOR_KINDS, INNER_HARBOR_KINDS, innerHarborsFor, OUTER_HARBOR_KINDS, outerHarborsFor, seaCellId, tileCenterUnit, type Board } from './board';
 import { BOARD_LAYOUT, DEV_CARDS, ISLANDS_WIN_POINTS, RESOURCE_CARDS, ROW_LABELS, WIN_POINTS } from './constants';
 import type { Harbor, MapArrange, MapConfig, MapShape, Resource, SeaCell, TileDef, TileId, TileKind } from './types';
 
@@ -37,8 +37,8 @@ interface MapPreset {
   qStart: (row: number) => number;
   /** 이 맵에서 함께 할 수 있는 최대 인원 */
   maxPlayers: number;
-  /** 교역로: 바깥 둘레에 고르게(outer), 가운데 바다 둘레에(inner), 정해 둔 자리(목록) */
-  harbors: 'outer' | 'inner' | readonly FixedHarbor[];
+  /** 교역로: 바깥 둘레에 고르게(outer), 가운데 바다 둘레와 바깥 둘레 모두에(ring), 정해 둔 자리(목록) */
+  harbors: 'outer' | 'ring' | readonly FixedHarbor[];
   /** 방장이 따로 바꾸지 않았을 때 은행 자원 카드(자원마다)와 발전 카드 장수 */
   resourceCards: number;
   devCards: number;
@@ -90,7 +90,7 @@ const PRESETS: Record<MapShape, MapPreset> = {
   },
   // 가운데가 바다인 대형 정육각형 (8인까지). 반지름 4칸 육각형에서 가운데 19칸(반지름 2)을 바다로 비운 두 겹 고리 42칸.
   // 목재·곡물 9칸, 양모 8칸, 벽돌·석재 7칸에 광장이 왼쪽·오른쪽 끝에 하나씩. 숫자 패 40개는 기본판 두 벌에 5·6·8·9 를 하나씩 더했다.
-  // 교역로 10곳은 모두 가운데 바다 둘레에 있다. 여섯 방향(60도씩) 어느 쪽에나 다섯 자원이 다 있고 나올 확률도 고르다.
+  // 교역로는 가운데 바다 둘레에 10곳, 바깥 둘레에 10곳이다. 여섯 방향(60도씩) 어느 쪽에나 다섯 자원이 다 있고 나올 확률도 고르다.
   big: {
     kinds: [
       ['wool', 'stone', 'grain', 'stone', 'grain'],
@@ -117,7 +117,7 @@ const PRESETS: Record<MapShape, MapPreset> = {
     rowR: (i) => i - 4,
     qStart: (i) => Math.max(-4, -(i - 4) - 4),
     maxPlayers: 8,
-    harbors: 'inner',
+    harbors: 'ring',
     resourceCards: 30,
     devCards: 40,
   },
@@ -373,7 +373,12 @@ function placeHarbors(shape: MapShape, tiles: readonly TileDef[], random?: () =>
     const kinds = spec.map((h) => h.resource);
     return fixedHarbors(board, spec, random ? shuffled(kinds, random) : kinds);
   }
-  if (spec === 'inner') return innerHarborsFor(board, random ? shuffled(INNER_HARBOR_KINDS, random) : INNER_HARBOR_KINDS);
+  if (spec === 'ring') {
+    return [
+      ...innerHarborsFor(board, random ? shuffled(INNER_HARBOR_KINDS, random) : INNER_HARBOR_KINDS),
+      ...outerHarborsFor(board, random ? shuffled(OUTER_HARBOR_KINDS, random) : OUTER_HARBOR_KINDS),
+    ];
+  }
   return harborsFor(board, random ? shuffled(HARBOR_KINDS, random) : HARBOR_KINDS);
 }
 

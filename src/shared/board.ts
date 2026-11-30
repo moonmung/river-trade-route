@@ -490,6 +490,24 @@ export function innerHarborsFor(board: Board, kinds: readonly (Resource | null)[
   return kinds.map((resource, i) => ({ edgeId: best[i], resource }));
 }
 
+/** 가운데가 바다인 판에서 바깥 둘레 바닷가 변 (위쪽에서 시작해 시계 방향). 가운데 바다가 없으면 바닷가 변 전부. */
+export function outerCoastEdges(board: BoardGeometry): EdgeId[] {
+  const inner = new Set(innerCoastEdges(board));
+  return coastEdges(board).filter((id) => !inner.has(id));
+}
+
+/** 바깥 둘레 교역로 10곳 (대형 맵): 가운데 바다 둘레와 엇갈리게 2:1 부터 시작해 3:1 과 번갈아 놓는다. */
+export const OUTER_HARBOR_KINDS: readonly (Resource | null)[] = ['wood', null, 'brick', null, 'grain', null, 'stone', null, 'wool', null];
+
+/**
+ * 바깥 둘레에 교역로를 고르게 나눠 놓는다 (대형 맵). 바깥 바닷가가 54변이면 다섯 변 남짓마다 하나라
+ * 이웃한 교역로가 꼭짓점을 나눠 갖지 않는다.
+ */
+export function outerHarborsFor(board: BoardGeometry, kinds: readonly (Resource | null)[] = OUTER_HARBOR_KINDS): Harbor[] {
+  const coast = outerCoastEdges(board);
+  return kinds.map((resource, i) => ({ edgeId: coast[Math.round((i * coast.length) / kinds.length + 2) % coast.length], resource }));
+}
+
 /** 표준 육각 보드의 황금 배치 교역로 9곳 */
 export const HARBORS: readonly Harbor[] = harborsFor(STANDARD_BOARD);
 

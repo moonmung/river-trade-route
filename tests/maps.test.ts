@@ -1,6 +1,6 @@
 // 맵 모양(육각형·마름모·대형)과 땅 배치(황금 배치·섞기)
 import { describe, expect, it } from 'vitest';
-import { boardFor, boardOf, harborVertices, HARBORS, innerCoastEdges, STANDARD_BOARD, tileCenterUnit } from '../src/shared/board';
+import { boardFor, boardOf, harborVertices, HARBORS, innerCoastEdges, outerCoastEdges, STANDARD_BOARD, tileCenterUnit } from '../src/shared/board';
 import { NUMBER_TOKENS, TILES, numberPips } from '../src/shared/constants';
 import { DEFAULT_MAP, MAP_SHAPES, buildMap, goldenMap, mapCardDefaults, mapNumberTokens, maxPlayersFor, sameKindPairs, shuffledMap, type BuiltMap } from '../src/shared/maps';
 import { applyAction, autoPlay, createGame, placeableVertices, productionFor } from '../src/shared/rules';
@@ -28,11 +28,11 @@ const near = (a: TileDef, b: TileDef) => {
 };
 const red = (n: number | undefined) => n === 6 || n === 8;
 
-/** 모양마다 광장 수와 교역로 수 (대형 맵은 광장 2칸, 가운데 바다 둘레 교역로 10곳) */
+/** 모양마다 광장 수와 교역로 수 (대형 맵은 광장 2칸, 가운데 바다 둘레와 바깥 둘레에 교역로 10곳씩) */
 const PLAZAS: Record<MapShape, number> = { hex: 1, diamond: 1, big: 2, lakes: 1, islands: 2 };
-const HARBOR_COUNT: Record<MapShape, number> = { hex: 9, diamond: 9, big: 10, lakes: 14, islands: 10 };
+const HARBOR_COUNT: Record<MapShape, number> = { hex: 9, diamond: 9, big: 20, lakes: 14, islands: 10 };
 /** 3:1 교역로 수 (나머지는 자원마다 2:1) */
-const GENERIC_HARBORS: Record<MapShape, number> = { hex: 4, diamond: 4, big: 5, lakes: 4, islands: 5 };
+const GENERIC_HARBORS: Record<MapShape, number> = { hex: 4, diamond: 4, big: 10, lakes: 4, islands: 5 };
 /** 방장이 직접 짠 맵: 그림 그대로라 황금 배치의 고르기 검사(같은 땅·숫자 맞닿음, 확률 고르기)는 하지 않는다 */
 const DESIGNED: readonly MapShape[] = ['lakes'];
 
@@ -106,7 +106,7 @@ describe('황금 배치', () => {
 });
 
 describe('대형 맵', () => {
-  it('반지름 4칸 정육각형에서 가운데 19칸이 바다인 42칸이고, 교역로 10곳은 모두 가운데 바다 둘레에 있다', () => {
+  it('반지름 4칸 정육각형에서 가운데 19칸이 바다인 42칸이고, 교역로는 가운데 바다 둘레와 바깥 둘레에 10곳씩 있다', () => {
     const m = goldenMap('big');
     expect(m.tiles).toHaveLength(42);
     const board = boardFor(m.tiles);
@@ -116,7 +116,10 @@ describe('대형 맵', () => {
     expect(m.tiles.every((t) => d(t) === 3 || d(t) === 4)).toBe(true);
     const inner = innerCoastEdges(board);
     expect(inner).toHaveLength(30);
-    expect(m.harbors.every((h) => inner.includes(h.edgeId))).toBe(true);
+    expect(m.harbors.filter((h) => inner.includes(h.edgeId))).toHaveLength(10);
+    const outer = outerCoastEdges(board);
+    expect(outer).toHaveLength(54);
+    expect(m.harbors.filter((h) => outer.includes(h.edgeId))).toHaveLength(10);
     // 광장에 붙은 교역로는 없다
     expect(m.harbors.every((h) => board.edgeMap[h.edgeId].tiles.every((t) => board.tileMap[t].kind !== 'plaza'))).toBe(true);
     // 숫자 패 40개: 2~12 가 모두 있고 2·12 는 두 개씩
