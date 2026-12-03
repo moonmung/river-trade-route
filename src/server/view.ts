@@ -22,6 +22,7 @@ export function buildRoomView(room: Room, viewer: string, deadline: number | nul
       ready: p.ready,
       auto: p.auto === true,
       connected: p.connected,
+      record: p.record ?? null,
     })),
     game: room.game ? buildGameView(room.game, viewer, { turnSeconds: room.turnSeconds, deadline }) : null,
     gameNumber: room.gameNumber,

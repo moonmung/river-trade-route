@@ -20,12 +20,15 @@ chown -R devilsland:devilsland "$REL"
 ln -sfn "$REL" "$APP_DIR/current"
 systemctl restart devilsland
 
+# 게임 서버가 받는 포트 (도메인·HTTPS 를 쓰면 Caddy 뒤의 3000, 아니면 80)
+PORT=$(systemctl show -p Environment devilsland | tr ' ' '\n' | sed -n 's/^PORT=//p' | head -1)
+PORT=${PORT:-80}
 for i in $(seq 1 20); do
-  if curl -fsS -o /dev/null http://127.0.0.1/; then break; fi
+  if curl -fsS -o /dev/null "http://127.0.0.1:$PORT/"; then break; fi
   sleep 1
 done
 systemctl is-active devilsland
-curl -fsS -o /dev/null -w "http %{http_code}\n" http://127.0.0.1/
+curl -fsS -o /dev/null -w "http %{http_code}\n" "http://127.0.0.1:$PORT/"
 
 # 지난 release 는 최근 3개만 남긴다 (되돌릴 때 current 링크만 바꾸면 된다).
 ls -1dt "$APP_DIR"/releases/* | tail -n +4 | xargs -r rm -rf

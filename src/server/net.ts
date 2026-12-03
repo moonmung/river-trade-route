@@ -18,6 +18,22 @@ export function isLoopbackAddress(address: string | undefined): boolean {
 }
 
 /**
+ * 진짜 접속 주소. 같은 서버 안의 프록시(Caddy) 뒤에서 돌면(trustProxy) 프록시에서 온 연결(루프백)에 한해
+ * X-Forwarded-For 의 마지막 주소(프록시가 직접 본 접속 주소)를 쓴다. 앞쪽 값은 접속한 쪽이 꾸며 보낼 수 있어 쓰지 않는다.
+ * 프록시가 아닌 곳에서 온 연결이나 trustProxy 가 꺼져 있으면 헤더를 무시한다.
+ */
+export function clientAddress(direct: string | undefined, forwardedFor: string | string[] | undefined, trustProxy: boolean): string | undefined {
+  if (!trustProxy || !isLoopbackAddress(direct)) return direct;
+  const header = Array.isArray(forwardedFor) ? forwardedFor.join(',') : (forwardedFor ?? '');
+  const last = header
+    .split(',')
+    .map((s) => s.trim())
+    .filter(Boolean)
+    .pop();
+  return last ?? direct;
+}
+
+/**
  * 휴대폰이 접속할 수 있는 이 PC의 IPv4 주소 목록.
  * 가상 어댑터(WSL, Hyper-V, VirtualBox 등)는 뒤로 미루고, 와이파이·이더넷의 사설 IP를 앞에 둔다.
  */

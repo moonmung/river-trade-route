@@ -13,7 +13,7 @@ import {
   bundleTotal,
   hasBundle,
 } from '../../shared/constants';
-import type { GameView, RoomView } from '../../shared/protocol';
+import type { GameView, PlayerRecord, RoomView } from '../../shared/protocol';
 import {
   buildableRoads,
   buildableShips,
@@ -43,13 +43,15 @@ export interface PlayerInfo {
   isHost: boolean;
   /** 자리 비움: 컴퓨터가 대신 두는 중 */
   auto: boolean;
+  /** 통산 전적 (그 기기로 끝낸 판이 없으면 null) */
+  record: PlayerRecord | null;
 }
 
 export function playerMap(view: RoomView): Map<string, PlayerInfo> {
   return new Map(
     view.players.map((p) => [
       p.id,
-      { id: p.id, nickname: p.nickname, colorIndex: p.colorIndex, connected: p.connected, isHost: p.isHost, auto: p.auto === true },
+      { id: p.id, nickname: p.nickname, colorIndex: p.colorIndex, connected: p.connected, isHost: p.isHost, auto: p.auto === true, record: p.record ?? null },
     ]),
   );
 }

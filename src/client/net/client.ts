@@ -5,6 +5,8 @@ import type {
   BragKind,
   ClientToServerEvents,
   HandshakeAuth,
+  LeaderRow,
+  ProfileView,
   RoomListing,
   RoomPeek,
   RoomSettingsPatch,
@@ -15,6 +17,7 @@ import type {
 } from '../../shared/protocol';
 import type { GameAction } from '../../shared/types';
 import { clearSession, clearTabSession, loadTabSession, saveNickname, saveSession, type StoredSession } from './session';
+import { loadProfile, newProfileSecret, saveProfile } from './profile';
 
 export type ConnState = 'connecting' | 'connected' | 'disconnected';
 
@@ -56,7 +59,9 @@ export class GameClient {
       // 연결(재연결)할 때마다 현재 탭의 참가 토큰을 보낸다. 서버는 이것으로 기존 자리를 찾아 준다.
       auth: (cb) => {
         const s = this.snap.session;
-        const auth: HandshakeAuth = s ? { roomCode: s.roomCode, token: s.token } : {};
+        // 이 기기의 전적 프로필도 함께 보낸다 (자리에 앉으면 그 자리에 붙어 판이 끝날 때 전적이 쌓인다).
+        const profile = loadProfile();
+        const auth: HandshakeAuth = { ...(s ? { roomCode: s.roomCode, token: s.token } : {}), profileId: profile.id, profileSecret: profile.secret };
         cb(auth as Record<string, unknown>);
       },
       reconnectionDelay: 400,
@@ -177,6 +182,24 @@ export class GameClient {
   /** 서버를 켠 PC 에서만: 남은 방 목록. 다른 기기에서는 서버가 거절한다. */
   listRooms(): Promise<AckResult<{ rooms: RoomListing[] }>> {
     return this.emit<{ rooms: RoomListing[] }>('rooms:list', {});
+  }
+
+  /** 이 기기의 전적과 순위표 */
+  getProfile(): Promise<AckResult<{ profile: ProfileView | null; leaderboard: LeaderRow[] }>> {
+    return this.emit<{ profile: ProfileView | null; leaderboard: LeaderRow[] }>('profile:get', {});
+  }
+
+  /** 다른 기기와 전적을 이을 6자리 코드를 만든다 */
+  createLinkCode(): Promise<AckResult<{ code: string; expiresAt: number }>> {
+    return this.emit<{ code: string; expiresAt: number }>('profile:link', {});
+  }
+
+  /** 다른 기기에서 만든 코드를 넣어 이 기기를 그 전적에 잇는다. 이 기기의 새 비밀 값을 만들어 저장한다. */
+  async redeemLinkCode(code: string): Promise<AckResult<{ profileId: string; profile: ProfileView | null }>> {
+    const secret = newProfileSecret();
+    const res = await this.emit<{ profileId: string; profile: ProfileView | null }>('profile:redeem', { code, secret });
+    if (res.ok) saveProfile({ id: res.profileId, secret });
+    return res;
   }
 
   /** 서버를 켠 PC 에서만: 고른 방들을 지운다. 이 기기에 남아 있던 그 방의 참가 토큰도 지운다. */

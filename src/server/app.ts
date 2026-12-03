@@ -9,6 +9,8 @@ import { Server } from 'socket.io';
 import type { ClientToServerEvents, ServerInfo, ServerToClientEvents } from '../shared/protocol';
 import { getLanAddresses } from './net';
 import { RoomStore, type PersistOptions } from './persist';
+import { ProfileStore } from './profiles';
+import { recordFinishedGame } from './records';
 import { RoomManager } from './rooms';
 import { attachSocketHandlers } from './socket';
 
@@ -21,7 +23,11 @@ export interface StartOptions {
   clientDir?: string | null;
   /** 방과 게임 상태를 저장할 JSON 파일. 주면 시작할 때 되살리고 바뀔 때마다 저장한다. 없으면 메모리에만 둔다 (테스트용). */
   dataFile?: string | null;
+  /** 전적(프로필)을 저장할 JSON 파일. 없으면 dataFile 옆의 profiles.json, dataFile 도 없으면 메모리에만 둔다. */
+  profilesFile?: string | null;
   persist?: PersistOptions;
+  /** 같은 서버 안의 프록시(Caddy 등) 뒤에서 돈다: "서버를 켠 PC에서만" 판정에 X-Forwarded-For 를 쓴다. */
+  trustProxy?: boolean;
   log?: (msg: string) => void;
 }
 
@@ -30,6 +36,8 @@ export interface RunningServer {
   rooms: RoomManager;
   io: Server;
   store: RoomStore | null;
+  /** 전적(프로필) 저장소 */
+  profiles: ProfileStore;
   /** 시작할 때 저장 파일에서 되살린 방 수 */
   restored: number;
   /** 기다리는 저장을 지금 바로 쓴다 (프로세스를 끝내기 직전에 부른다). */
@@ -65,7 +73,19 @@ export async function startServer(opts: StartOptions): Promise<RunningServer> {
   const store = opts.dataFile ? new RoomStore(rooms, opts.dataFile, { log, ...opts.persist }) : null;
   const restored = store ? store.load() : 0;
   store?.attach();
-  attachSocketHandlers(io as never, rooms, log);
+  // 전적: 판이 끝나면 앉은 사람마다 프로필에 더한다.
+  const profilesFile = opts.profilesFile !== undefined ? opts.profilesFile : opts.dataFile ? path.join(path.dirname(opts.dataFile), 'profiles.json') : null;
+  const profiles = new ProfileStore(profilesFile, { log });
+  const savedProfiles = profiles.load();
+  if (savedProfiles) log(`[전적] 프로필 ${savedProfiles}개를 읽었습니다.`);
+  rooms.onGameEnd = (room) => {
+    const n = recordFinishedGame(room, profiles);
+    if (n) {
+      log(`[전적] ${room.code} ${room.gameNumber}번째 판 결과를 ${n}명에게 기록했습니다.`);
+      rooms.markChanged();
+    }
+  };
+  attachSocketHandlers(io as never, rooms, log, profiles, { trustProxy: opts.trustProxy === true });
 
   let actualPort = opts.port;
   app.get('/api/info', (_req, res) => {
@@ -123,11 +143,16 @@ export async function startServer(opts: StartOptions): Promise<RunningServer> {
     rooms,
     io: io as never,
     store,
+    profiles,
     restored,
-    flush: () => void store?.flush(),
+    flush: () => {
+      store?.flush();
+      profiles.flush();
+    },
     close: () =>
       new Promise<void>((resolve) => {
         store?.close();
+        profiles.flush();
         rooms.stopAllClocks();
         io.close(() => resolve());
         httpServer.closeAllConnections?.();

@@ -26,6 +26,8 @@ async function main(): Promise<void> {
     dev,
     clientDir,
     dataFile,
+    // 클라우드 서버에서 Caddy(HTTPS) 뒤에 둘 때 TRUST_PROXY=1 (deploy/setup-server.sh 가 정한다)
+    trustProxy: process.env.TRUST_PROXY === '1',
     log: (msg) => console.log(`${timestamp()} ${msg}`),
   });
   const lan = getLanAddresses();

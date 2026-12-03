@@ -32,7 +32,7 @@ import {
   NICKNAME_MAX,
 } from '../shared/constants';
 import { normalizeNickname } from '../shared/validate';
-import { SEAT_CODE_LENGTH, type AckResult, type RoomListing, type RoomPeek, type SeatHandover } from '../shared/protocol';
+import { SEAT_CODE_LENGTH, type AckResult, type PlayerRecord, type RoomListing, type RoomPeek, type SeatHandover } from '../shared/protocol';
 import { DEFAULT_MAP, mapCardDefaults, mapWinPoints, maxPlayersFor, normalizeMapArrange, normalizeMapShape } from '../shared/maps';
 import { normalizeDiceMode, type DiceMode } from '../shared/fairDice';
 import { applyAction, autoPlay, clockKey, createGame, currentPlayer, placementPlayer, type GameState } from '../shared/rules';
@@ -53,6 +53,10 @@ export interface RoomPlayer {
   socketId: string | null;
   /** 같은 요청이 두 번 도착해도 한 번만 반영하기 위한 최근 요청 결과 */
   recent: Map<string, AckResult>;
+  /** 이 자리에 앉은 사람의 전적 프로필 (profiles.ts). 프로필 없이 들어온 자리는 없다. 자리를 넘겨도 처음 앉은 사람 것을 지킨다. */
+  profileId?: string | null;
+  /** 결과 창에 보일 통산 전적 (프로필을 붙일 때와 판이 끝날 때 맞춘다) */
+  record?: PlayerRecord | null;
 }
 
 export interface Room {
@@ -157,6 +161,10 @@ export class RoomManager {
   private readonly clocks = new Map<string, { key: string; deadline: number; timer: ReturnType<typeof setTimeout> }>();
   /** 시간이 다 되어 서버가 대신 진행했을 때 부른다 (socket.ts 가 모두에게 새 화면을 보낸다). */
   onAutoPlay: ((room: Room) => void) | null = null;
+  /** 판이 끝나면 한 번 부른다 (전적 기록). 같은 판을 두 번 알리지 않는다. */
+  onGameEnd: ((room: Room) => void) | null = null;
+  /** 이미 알린 판: "방 코드#만든 시각#판 번호" */
+  private readonly reportedGames = new Set<string>();
   /** 방 코드 → 자리 비운 사람 대신 둘 다음 수의 타이머 */
   private readonly autoTimers = new Map<string, ReturnType<typeof setTimeout>>();
   private autoSeq = 0;
@@ -165,6 +173,25 @@ export class RoomManager {
 
   private changed(): void {
     this.onChange?.();
+  }
+
+  /** 방 밖(socket.ts)에서 저장할 만한 값(자리의 프로필 등)을 바꿨을 때 저장을 예약한다. */
+  markChanged(): void {
+    this.changed();
+  }
+
+  /** 판이 막 끝났으면 한 번만 onGameEnd 를 부른다. 상태가 바뀔 때마다(syncClock) 확인한다. */
+  private reportGameEnd(room: Room): void {
+    if (room.phase !== 'game' || room.game?.phase !== 'finished') return;
+    const key = `${room.code}#${room.createdAt}#${room.gameNumber}`;
+    if (this.reportedGames.has(key)) return;
+    this.reportedGames.add(key);
+    // 오래 켜 둔 서버에서 알린 판 목록이 끝없이 늘지 않게 오래된 것부터 버린다.
+    if (this.reportedGames.size > 5000) {
+      const oldest = this.reportedGames.values().next().value;
+      if (oldest !== undefined) this.reportedGames.delete(oldest);
+    }
+    this.onGameEnd?.(room);
   }
 
   private deleteRoom(code: string): void {
@@ -654,6 +681,7 @@ export class RoomManager {
   syncClock(room: Room, now = Date.now()): void {
     this.syncTurnClock(room, now);
     this.scheduleAuto(room);
+    this.reportGameEnd(room);
   }
 
   private syncTurnClock(room: Room, now: number): void {
