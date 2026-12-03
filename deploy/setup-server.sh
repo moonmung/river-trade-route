@@ -4,6 +4,7 @@
 # bash 전용 문법(set -o pipefail 등)에서 멈추므로 시작 스크립트로는 쓰지 않는다.
 # 하는 일: Node.js 22(nodejs.org 공식 파일을 SHASUMS256 으로 확인) 설치, 실행 계정과 폴더, 스왑 1GB, systemd 서비스 등록.
 # 앱 파일은 deploy.ps1 이 /opt/devilsland/releases/ 아래에 올리고 current 링크를 바꾼 뒤 서비스를 다시 시작한다.
+# 자동 배포 타이머와 올리기 스크립트(/usr/local/lib/devilsland)는 deploy.ps1 이 올릴 때마다 install-tools.sh 로 맞춘다.
 #
 # 도메인(HTTPS): DOMAIN="dice-luck-winner.online www.dice-luck-winner.online" 처럼 주면 Caddy 를 설치해 80·443 을 받게 하고
 #   Let's Encrypt 인증서를 자동으로 받고 갱신한다. http 는 https 로, 두 번째부터의 도메인(www 등)은 첫 도메인으로 넘긴다
@@ -54,7 +55,9 @@ node --version
 
 id "$APP_USER" >/dev/null 2>&1 || useradd --system --home-dir "$APP_DIR" --shell /usr/sbin/nologin "$APP_USER"
 mkdir -p "$APP_DIR/releases" "$DATA_DIR"
-chown -R "$APP_USER:$APP_USER" "$APP_DIR" "$DATA_DIR"
+# release 폴더와 current 링크는 root 가 관리한다 (install-release.sh 가 각 release 만 실행 계정에게 준다).
+chown root:root "$APP_DIR" "$APP_DIR/releases"
+chown -R "$APP_USER:$APP_USER" "$DATA_DIR"
 
 # 메모리가 작은 서버에서 npm ci 가 메모리 부족으로 죽지 않게 스왑 1GB 를 둔다.
 if ! swapon --show | grep -q /swapfile; then

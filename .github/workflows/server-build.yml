@@ -1,0 +1,89 @@
+# 자동 배포용 빌드: main 에 올라온 코드를 시험하고 빌드해 릴리스 `server-latest` 에 묶음을 올린다.
+# 서울 서버(deploy/auto-update.sh)가 2분마다 이 릴리스를 확인해 새 묶음이면 받아서 설치한다.
+# 서버로 들어가는 포트나 GitHub 에 둘 서버 키가 필요 없다. 풀 리퀘스트에서는 시험과 빌드만 하고 올리지 않는다.
+name: 서버 빌드
+
+on:
+  push:
+    branches: [main]
+    paths-ignore: ['**/*.md']
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: server-build-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: 패키지 설치
+        run: npm ci --no-audit --no-fund
+
+      - name: 타입 검사
+        run: npm run typecheck
+
+      - name: 시험
+        run: npm test
+
+      - name: 빌드
+        run: npm run build
+
+      - name: 묶기
+        run: |
+          tar -czf devilsland.tgz dist package.json package-lock.json
+          sha256sum devilsland.tgz | cut -d' ' -f1 > devilsland.tgz.sha256
+          echo "묶음 $(du -h devilsland.tgz | cut -f1), sha256 $(cat devilsland.tgz.sha256)"
+
+      - uses: actions/upload-artifact@v4
+        if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+        with:
+          name: server-bundle
+          path: |
+            devilsland.tgz
+            devilsland.tgz.sha256
+          retention-days: 7
+
+  publish:
+    # main 에서만 서버가 가져갈 릴리스에 올린다.
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    concurrency:
+      group: server-publish
+      cancel-in-progress: false
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: server-bundle
+
+      - name: 릴리스 server-latest 에 올리기
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          notes="main ${GITHUB_SHA::7} 의 빌드 ($(date -u +%Y-%m-%dT%H:%MZ)). 서버가 자동으로 가져가 설치한다. 손으로 고치지 말 것."
+          if ! gh release view server-latest >/dev/null 2>&1; then
+            gh release create server-latest --title "서버 자동 배포용 빌드" --notes "$notes" --prerelease --latest=false --target "$GITHUB_SHA"
+          fi
+          # 묶음을 먼저 바꾸고 sha256 을 나중에 바꾼다. 서버는 둘이 맞을 때만 설치한다.
+          gh release upload server-latest devilsland.tgz --clobber
+          gh release upload server-latest devilsland.tgz.sha256 --clobber
+          gh release edit server-latest --notes "$notes"
+          echo "올림: $(cat devilsland.tgz.sha256)"

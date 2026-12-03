@@ -72,6 +72,23 @@ npm start
 
 새 서버에는 `-Setup` 을 붙여 처음 한 번 `deploy/setup-server.sh`(Node 22 설치, 실행 계정, 스왑 1GB, 서비스 등록, 한국 시간, `-Domain` 이 있으면 Caddy·HTTPS)를 돌린다. `-Domain` 의 기본값은 `dice-luck-winner.online www.dice-luck-winner.online` 이고, `-Domain ''` 로 설정하면 예전처럼 게임 서버가 80번(http)을 바로 받는다. 도메인을 바꾸면 가비아 DNS 를 먼저 새 서버 IP 로 맞춘 뒤 `-Setup` 을 다시 돌린다(인증서는 Caddy 가 처음 접속 때 받는다). Lightsail 시작 스크립트는 `/bin/sh` 로 합쳐져 돌아서 이 스크립트를 넣으면 첫 줄에서 멈추므로 SSH 로 돌린다. 서버 기록은 `ssh -i ~/.ssh/devilsland_aws ubuntu@13.124.209.150 'sudo journalctl -u devilsland -f'` 로 본다.
 
+### 자동 배포 (main 에 머지하면 서버에 반영)
+
+GitHub `main` 에 머지(푸시)하면 몇 분 안에 서버에 저절로 올라간다. 서버로 들어가는 포트를 더 열거나 GitHub 에 서버 키를 넣지 않고, **서버가 GitHub 에서 새 빌드를 가져가는** 방식이다.
+
+1. GitHub Actions `서버 빌드`(`.github/workflows/server-build.yml`)가 타입 검사·시험·빌드를 하고, 통과하면 묶음(`devilsland.tgz`)과 그 sha256 을 릴리스 **`server-latest`**(시험판 표시)에 올린다. 풀 리퀘스트에서는 시험과 빌드만 하고 올리지 않으며, `.md` 문서만 바꾼 푸시는 빌드하지 않는다.
+2. 서버의 타이머 `devilsland-update.timer` 가 2분마다 `deploy/auto-update.sh` 를 돌려 그 sha256 이 지난번과 다르면 묶음을 받고, sha256 이 맞을 때만 `install-release.sh` 로 설치한다. 시험에 실패한 커밋은 릴리스에 올라가지 않고, 설치에 실패한 빌드는 다시 시도하지 않는다.
+3. 다시 켜는 동안 접속한 사람은 잠깐 끊겼다가 다시 붙는다(진행 중인 방은 rooms.json 에서 되살아난다).
+
+| 하고 싶은 일 | 방법 |
+| --- | --- |
+| 진행 상황 보기 | GitHub 저장소의 **Actions** 탭(빌드), 서버에서 `sudo journalctl -u devilsland-update -n 30`(설치) |
+| 브랜치를 손으로 시험 배포 | 지금처럼 `deploy.ps1` 로 올린다. 손으로 올린 판은 `main` 에 새 빌드가 올라올 때까지 그대로 둔다. |
+| 자동 배포 끄기·켜기 | `.\deploy\deploy.ps1 -HostName 13.124.209.150 -NoAutoUpdate` 로 올리면 꺼지고, 붙이지 않고 올리면 다시 켜진다. |
+| 이전 판으로 되돌리기 | 서버에서 `ls /opt/devilsland/releases` 로 고른 뒤 `sudo ln -sfn /opt/devilsland/releases/<폴더> /opt/devilsland/current && sudo systemctl restart devilsland` |
+
+`deploy/` 의 서버 스크립트(`install-release.sh`, `auto-update.sh`, `install-tools.sh`)를 고치면 자동 배포로는 서버에 반영되지 않는다. 서버가 GitHub 에서 받은 묶음 안의 스크립트를 root 로 돌리지 않게 하려는 것이므로, 이 파일들을 고친 뒤에는 `deploy.ps1` 로 한 번 손으로 올린다. 서버는 묶음 풀기와 `npm ci` 를 실행 계정(`devilsland`)으로 해서 묶음 안의 패키지 설치 스크립트가 root 권한을 얻지 못한다.
+
 ## 휴대폰으로 참가하기
 
 1. **방 만들기.** 방장 PC 브라우저에서 `http://localhost:3000` 을 열고 닉네임을 넣은 뒤 **승리 점수**(기본 10점, −·+ 로 10~20점)를 고르고 **방 만들기**를 누른다. 승리 점수는 게임을 시작하기 전까지 대기실에서 방장이 다시 바꿀 수 있다. 승리 점수를 포함해 대기실 규칙을 바꿔도 다른 사람의 준비는 풀리지 않고, 바뀐 규칙은 모두의 화면에 바로 보인다.
