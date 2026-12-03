@@ -39,25 +39,55 @@ npm start
 - 포트를 바꾸려면 PowerShell 에서 `$env:PORT=3001; npm start` 처럼 실행한다.
 - 서버 창을 닫거나 `Ctrl+C` 를 누르면 서버가 꺼진다. 진행 중인 게임은 `data` 폴더에 저장되어 있어 서버를 다시 켜면 이어 할 수 있다(아래 「끊겼을 때 다시 들어오기」). 방장 브라우저만 닫는 것도 괜찮다.
 
-## 클라우드 서버에 올리기 (AWS Lightsail)
+## 전적과 순위표 (가입 없음)
 
-같은 와이파이가 아니어도 들어올 수 있게 AWS Lightsail 서버 한 대에 올려 두었다. 주소는 `http://54.253.64.26/` 이고, 초대 링크와 QR 코드도 접속한 주소를 그대로 쓰므로 이 주소로 나온다.
+가입이나 로그인 없이 기기마다 전적이 쌓인다. 처음 화면 아래 **내 전적** 칸에 판 수·승리·승률·최고 점수와 최근 경기 5판이 나오고, 그 아래 **순위표**에 승리가 많은 사람 10명(같으면 승률·판 수 순)이 나온다. 게임이 끝난 결과 창에는 이름 옆에 **통산 N승**이 붙는다.
 
 | 항목 | 내용 |
 | --- | --- |
-| 서버 | Lightsail 시드니(ap-southeast-2)의 `devilsland-server`. Ubuntu 24.04, 1GB·2 vCPU·40GB(`micro_3_2`, 월 7달러)에 고정 IP `devilsland-ip` 를 붙였다. |
-| 지역과 요금 | 지금 계정은 AWS 무료 플랜이라 조직 정책(SCP)이 서버 만들기를 시드니에서만 허용한다(서울·도쿄·버지니아와 EC2 는 막혀 있다). 요금은 가입 크레딧 100달러에서 빠지고, 무료 플랜은 2027-05-25 에 끝나거나 크레딧을 다 쓰면 계정이 멈춘다. 계속 쓰려면 그 전에 유료 플랜으로 올린다. |
-| 방화벽 | 80번은 모두에게 열고 22번(SSH)은 방장 PC 공인 IP 와 Lightsail 브라우저 접속에만 연다. 다른 곳에서 올리려면 Lightsail 콘솔 → 네트워킹에서 22번 허용 IP 를 바꾼다. |
-| 실행 | systemd 서비스 `devilsland` 가 `node dist/server/index.js` 를 80번 포트로 바로 띄운다(PORT=80, DATA_DIR=/var/lib/devilsland, 한국 시간). 같은 서버 안에 nginx 같은 프록시를 두면 모든 접속이 127.0.0.1 에서 온 것으로 보여 "서버를 켠 PC에서만" 되는 방 목록·지우기가 누구에게나 열리므로 두지 않았다. 그래서 클라우드에서는 첫 화면의 남은 방 목록이 아무에게도 보이지 않는다. |
-| 접속 키 | 방장 PC 의 `~/.ssh/devilsland_aws`. 공개 키만 Lightsail 키 페어 `devilsland` 로 등록했다. |
+| 기기 기억 | 브라우저가 처음 들어올 때 보이지 않는 프로필 번호와 비밀 값을 만들어 `localStorage`(`rr.profile`)에 두고 서버에 연결할 때마다 보낸다. IP 주소는 같은 와이파이를 여럿이 쓰거나 휴대폰 데이터로 바뀌면 달라져서 쓰지 않는다. 서버는 비밀 값의 SHA-256 해시만 저장한다. |
+| 기록 | 자리에 앉으면 그 자리에 이 기기의 프로필이 붙고(자리를 다른 기기로 넘겨도 처음 앉은 사람 것을 지킨다), 판이 끝나는 순간 서버가 앉은 사람마다 판 수·승리·최고 점수·최근 경기(10판)를 더한다. 같은 판은 한 번만 센다. |
+| 다른 기기로 | **다른 기기와 전적 잇기** → 전적이 있는 기기에서 **코드 만들기**(6자리, 10분, 한 번만) → 다른 기기에서 그 코드를 넣으면 두 기기가 같은 전적을 쓴다(최대 8대). 한 연결에서 코드를 8번 틀리면 더 넣을 수 없다. 브라우저 기록을 지우면 그 기기는 새 프로필이 되니 바꾸기 전에 이어 둔다. |
+| 저장 | 서버의 `DATA_DIR/profiles.json`(rooms.json 옆). 한 판이라도 끝낸 프로필만 저장하고, 임시 파일에 쓴 뒤 바꿔치기한다. 망가진 파일은 `profiles.json.broken-*` 로 옮기고 빈 채로 시작한다. |
+| 코드 | 서버 `src/server/profiles.ts`(저장소)·`records.ts`(판 결과 옮기기)·`socket.ts`(`profile:get`·`profile:link`·`profile:redeem`), 화면 `src/client/ui/Records.tsx`·`net/profile.ts`, 시험 `tests/profiles.test.ts` |
+
+## 클라우드 서버에 올리기 (AWS Lightsail)
+
+같은 와이파이가 아니어도 들어올 수 있게 AWS Lightsail 서버 한 대에 올려 두었다. 주소는 **`https://dice-luck-winner.online/`**(가비아에서 산 도메인, `www.` 로 들어와도 이 주소로 넘어간다)이고, 초대 링크와 QR 코드도 접속한 주소를 그대로 쓰므로 이 주소로 나온다. 서버 IP 는 13.124.209.150 이다.
+
+| 항목 | 내용 |
+| --- | --- |
+| 서버 | Lightsail 서울(ap-northeast-2a)의 `devilsland-server`. Ubuntu 24.04, 1GB·2 vCPU·40GB·월 전송 2TB(`micro_3_0`, 월 7달러)에 고정 IP `devilsland-ip`(13.124.209.150)를 붙였다. 2026-12-03 에 시드니(ap-southeast-2, 54.253.64.26)에서 옮겼다. |
+| 지역과 요금 | 계정 `8039-6412-4022`(Hold My Coffee)는 유료 플랜이고 요금은 남은 가입 크레딧에서 먼저 빠진다. 이 계정은 관리 계정 `8064-3033-8630`(-Team Management Account)의 AWS 조직에 속해 있어, 쓸 수 있는 리전을 조직의 서비스 제어 정책 `AdvancedModeRegionRestrictionSecurityControlPolicy`(p-c4bgr4al)의 `RegionFloor` 목록이 정한다. 서울을 쓰려고 그 목록에 `ap-northeast-2` 를 더했다(지금 목록: 서울·시드니·버지니아·오리건). 다른 리전을 쓰려면 관리 계정에서 이 목록을 고친다. 무료 플랜 때문이 아니라 이 정책 때문에 막혔던 것이다. |
+| 도메인 | 가비아 DNS 에 A 레코드 두 줄(`@`, `www` → 13.124.209.150, TTL 600). 네임서버는 가비아 기본값(ns.gabia.co.kr 등)이다. |
+| 방화벽 | 80·443번은 모두에게 열고 22번(SSH)은 서버를 올리는 PC 공인 IP 와 Lightsail 브라우저 접속에만 연다. 다른 곳에서 올리려면 Lightsail 콘솔 → 네트워킹에서 22번 허용 IP 를 바꾼다. |
+| 실행 | **Caddy** 가 80·443번을 받아 Let's Encrypt 인증서를 자동으로 받고 갱신하며, http 는 https 로, www 는 대표 주소로 넘긴다(`/etc/caddy/Caddyfile`). 게임 서버는 systemd 서비스 `devilsland` 가 `node dist/server/index.js` 를 `127.0.0.1:3000` 으로 띄운다(PORT=3000, HOST=127.0.0.1, TRUST_PROXY=1, DATA_DIR=/var/lib/devilsland, 한국 시간). 프록시 뒤에서는 모든 연결이 127.0.0.1 에서 오므로 TRUST_PROXY=1 이면 "서버를 켠 PC에서만" 되는 방 목록·지우기를 Caddy 가 붙여 준 X-Forwarded-For 의 진짜 접속 주소로 판정한다(그래서 클라우드에서는 그 목록이 아무에게도 보이지 않는다). |
+| 접속 키 | 서버를 올리는 PC 의 `~/.ssh/devilsland_aws`(RSA, 비밀번호 없음). 공개 키만 서울 Lightsail 키 페어 `devilsland-seoul` 로 등록했다. 다른 PC 에서 올리려면 이 키를 옮기거나, 새 키의 공개 키를 서버의 `~/.ssh/authorized_keys` 에 더하고 22번 허용 IP 에 그 PC 공인 IP 를 더한다. |
 
 수정본은 프로젝트 폴더에서 아래 한 줄로 올린다. 빌드한 뒤 dist·package.json·package-lock.json 을 묶어 올리고, 서버에서 새 release 폴더에 풀어 실행 패키지만 설치한 다음 서비스를 다시 켠다(지난 release 는 3개까지 남긴다). 다시 켜는 동안 접속한 사람은 잠깐 끊겼다가 다시 붙고 진행 중인 방은 rooms.json 에서 되살아난다.
 
 ```powershell
-.\deploy\deploy.ps1 -HostName 54.253.64.26
+.\deploy\deploy.ps1 -HostName 13.124.209.150
 ```
 
-새 서버에는 `-Setup` 을 붙여 처음 한 번 `deploy/setup-server.sh`(Node 22 설치, 실행 계정, 스왑 1GB, 서비스 등록, 한국 시간)를 돌린다. Lightsail 시작 스크립트는 `/bin/sh` 로 합쳐져 돌아서 이 스크립트를 넣으면 첫 줄에서 멈추므로 SSH 로 돌린다. 서버 기록은 `ssh -i ~/.ssh/devilsland_aws ubuntu@54.253.64.26 'sudo journalctl -u devilsland -f'` 로 본다.
+새 서버에는 `-Setup` 을 붙여 처음 한 번 `deploy/setup-server.sh`(Node 22 설치, 실행 계정, 스왑 1GB, 서비스 등록, 한국 시간, `-Domain` 이 있으면 Caddy·HTTPS)를 돌린다. `-Domain` 의 기본값은 `dice-luck-winner.online www.dice-luck-winner.online` 이고, `-Domain ''` 로 설정하면 예전처럼 게임 서버가 80번(http)을 바로 받는다. 도메인을 바꾸면 가비아 DNS 를 먼저 새 서버 IP 로 맞춘 뒤 `-Setup` 을 다시 돌린다(인증서는 Caddy 가 처음 접속 때 받는다). Lightsail 시작 스크립트는 `/bin/sh` 로 합쳐져 돌아서 이 스크립트를 넣으면 첫 줄에서 멈추므로 SSH 로 돌린다. 서버 기록은 `ssh -i ~/.ssh/devilsland_aws ubuntu@13.124.209.150 'sudo journalctl -u devilsland -f'` 로 본다.
+
+### 자동 배포 (main 에 머지하면 서버에 반영)
+
+GitHub `main` 에 머지(푸시)하면 몇 분 안에 서버에 저절로 올라간다. 서버로 들어가는 포트를 더 열거나 GitHub 에 서버 키를 넣지 않고, **서버가 GitHub 에서 새 빌드를 가져가는** 방식이다.
+
+1. GitHub Actions `서버 빌드`(`.github/workflows/server-build.yml`)가 타입 검사·시험·빌드를 하고, 통과하면 묶음(`devilsland.tgz`)과 그 sha256 을 릴리스 **`server-latest`**(시험판 표시)에 올린다. 풀 리퀘스트에서는 시험과 빌드만 하고 올리지 않으며, `.md` 문서만 바꾼 푸시는 빌드하지 않는다.
+2. 서버의 타이머 `devilsland-update.timer` 가 2분마다 `deploy/auto-update.sh` 를 돌려 그 sha256 이 지난번과 다르면 묶음을 받고, sha256 이 맞을 때만 `install-release.sh` 로 설치한다. 시험에 실패한 커밋은 릴리스에 올라가지 않고, 설치에 실패한 빌드는 다시 시도하지 않는다.
+3. 다시 켜는 동안 접속한 사람은 잠깐 끊겼다가 다시 붙는다(진행 중인 방은 rooms.json 에서 되살아난다).
+
+| 하고 싶은 일 | 방법 |
+| --- | --- |
+| 진행 상황 보기 | GitHub 저장소의 **Actions** 탭(빌드), 서버에서 `sudo journalctl -u devilsland-update -n 30`(설치) |
+| 브랜치를 손으로 시험 배포 | 지금처럼 `deploy.ps1` 로 올린다. 손으로 올린 판은 `main` 에 새 빌드가 올라올 때까지 그대로 둔다. |
+| 자동 배포 끄기·켜기 | `.\deploy\deploy.ps1 -HostName 13.124.209.150 -NoAutoUpdate` 로 올리면 꺼지고, 붙이지 않고 올리면 다시 켜진다. |
+| 이전 판으로 되돌리기 | 서버에서 `ls /opt/devilsland/releases` 로 고른 뒤 `sudo ln -sfn /opt/devilsland/releases/<폴더> /opt/devilsland/current && sudo systemctl restart devilsland` |
+
+`deploy/` 의 서버 스크립트(`install-release.sh`, `auto-update.sh`, `install-tools.sh`)를 고치면 자동 배포로는 서버에 반영되지 않는다. 서버가 GitHub 에서 받은 묶음 안의 스크립트를 root 로 돌리지 않게 하려는 것이므로, 이 파일들을 고친 뒤에는 `deploy.ps1` 로 한 번 손으로 올린다. 서버는 묶음 풀기와 `npm ci` 를 실행 계정(`devilsland`)으로 해서 묶음 안의 패키지 설치 스크립트가 root 권한을 얻지 못한다.
 
 ## 휴대폰으로 참가하기
 

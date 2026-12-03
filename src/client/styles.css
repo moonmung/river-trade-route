@@ -429,6 +429,125 @@ h2 {
 }
 
 /* 처음 화면의 남은 방 목록 (서버를 켠 PC 에서만 보인다) */
+/* 처음 화면: 내 전적과 순위표 */
+.records h2 {
+  margin: 0 0 8px;
+}
+
+.records h2 + p {
+  margin-top: 0;
+}
+
+.records-stats {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 6px;
+  margin: 0 0 10px;
+}
+
+.records-stats div {
+  text-align: center;
+  padding: 6px 4px;
+  border: 1px solid rgba(58, 42, 31, 0.25);
+  border-radius: var(--wobble-sm);
+  background: var(--parchment-hi);
+}
+
+.records-stats dt {
+  font-size: 0.75rem;
+  color: var(--ink-soft);
+}
+
+.records-stats dd {
+  margin: 0;
+  font-size: 1.35rem;
+  font-weight: 700;
+  font-family: var(--font-title);
+}
+
+.records-recent {
+  list-style: none;
+  margin: 0 0 10px;
+  padding: 0;
+  display: grid;
+  gap: 3px;
+}
+
+.records-recent li {
+  display: flex;
+  gap: 8px;
+  align-items: baseline;
+}
+
+.records-result {
+  min-width: 3em;
+  font-weight: 700;
+}
+
+.records-recent li.is-win .records-result {
+  color: var(--gold);
+}
+
+.records-link {
+  display: grid;
+  gap: 6px;
+  margin-bottom: 10px;
+}
+
+.records-link p {
+  margin: 0;
+}
+
+.records-link-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+}
+
+.records-link-code b {
+  font-family: var(--font-title);
+  font-size: 1.25rem;
+  letter-spacing: 0.15em;
+}
+
+.records-link-input {
+  width: 8.5em;
+  letter-spacing: 0.15em;
+}
+
+.records-link-open {
+  margin-bottom: 10px;
+}
+
+.records-board {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 0.9rem;
+}
+
+.records-board th,
+.records-board td {
+  padding: 4px 6px;
+  text-align: center;
+  border-bottom: 1px solid rgba(58, 42, 31, 0.18);
+}
+
+.records-board th:nth-child(2),
+.records-board td:nth-child(2) {
+  text-align: left;
+}
+
+.records-board tr.is-me td {
+  background: rgba(185, 131, 42, 0.16);
+  font-weight: 700;
+}
+
+.records-me {
+  color: var(--gold);
+  font-size: 0.8em;
+}
+
 .leftover-head {
   display: flex;
   align-items: center;

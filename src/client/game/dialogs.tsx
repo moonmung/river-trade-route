@@ -498,6 +498,12 @@ export function ResultOverlay({ view, players, onClose }: { view: RoomView; play
                   <td>
                     <PersonIcon colorIndex={p?.colorIndex ?? 0} size={16} /> {p?.nickname}
                     {e.playerId === view.you && <span className="tag">나</span>}
+                    {/* 이 판까지 더한 통산 전적 (그 기기로 끝낸 판이 있을 때만) */}
+                    {p?.record && (
+                      <span className="result-record" title={`통산 ${p.record.games}판 ${p.record.wins}승`}>
+                        통산 {p.record.wins}승
+                      </span>
+                    )}
                   </td>
                   <td>
                     <b>{e.score}점</b>

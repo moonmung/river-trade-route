@@ -9,6 +9,7 @@ import { navigate } from '../router';
 import { AsyncButton, Brand, Field } from '../ui/common';
 import { showToast } from '../ui/toast';
 import { RulesSummary } from '../ui/RulesSummary';
+import { Records } from '../ui/Records';
 import { WinPointsStepper, loadWinPoints, saveWinPoints } from '../ui/WinPoints';
 
 /**
@@ -216,6 +217,8 @@ export function Home() {
         {error && <div className="notice notice-error">{error}</div>}
         {snap.conn !== 'connected' && <div className="muted small">서버에 연결하는 중…</div>}
       </div>
+
+      <Records snap={snap} />
 
       <LeftoverRooms snap={snap} onRemoved={() => setRoomsTick((n) => n + 1)} />
 

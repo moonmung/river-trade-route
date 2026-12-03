@@ -91,7 +91,10 @@ function revivePlayer(raw: unknown): RoomPlayer | null {
   if (typeof raw.id !== 'string' || typeof raw.token !== 'string' || typeof raw.nickname !== 'string') return null;
   if (typeof raw.colorIndex !== 'number') return null;
   const recent = new Map(Array.isArray(raw.recent) ? raw.recent.filter(isRecentEntry) : []);
-  return { ...raw, ready: raw.ready === true, auto: raw.auto === true, connected: false, socketId: null, recent } as RoomPlayer;
+  // 전적 프로필이 생기기 전에 저장한 자리에는 프로필이 없다 (다시 접속하면 붙는다).
+  const profileId = typeof raw.profileId === 'string' ? raw.profileId : null;
+  const record = isObj(raw.record) && typeof raw.record.wins === 'number' && typeof raw.record.games === 'number' ? { wins: raw.record.wins, games: raw.record.games } : null;
+  return { ...raw, ready: raw.ready === true, auto: raw.auto === true, connected: false, socketId: null, recent, profileId, record } as RoomPlayer;
 }
 
 function reviveRoom(raw: unknown): Room | null {

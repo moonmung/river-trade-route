@@ -5556,3 +5556,15 @@
     gap: 5px;
   }
 }
+
+/* 결과 창: 이름 옆 통산 승리 (전적 프로필) */
+.result-record {
+  margin-left: 6px;
+  padding: 0 6px;
+  border-radius: 999px;
+  background: rgba(185, 131, 42, 0.16);
+  color: var(--ink-soft);
+  font-size: 0.75rem;
+  font-weight: 700;
+  white-space: nowrap;
+}

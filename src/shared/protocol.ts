@@ -32,7 +32,53 @@ export interface LobbyPlayerView {
   /** 자리 비움: 컴퓨터가 대신 두는 중 */
   auto: boolean;
   connected: boolean;
+  /** 이 기기에 쌓인 전적 (한 판도 끝내지 않았으면 null) */
+  record?: PlayerRecord | null;
 }
+
+/** 결과 창의 "통산 N승" */
+export interface PlayerRecord {
+  wins: number;
+  games: number;
+}
+
+/** 내 전적의 최근 경기 한 줄 */
+export interface ProfileGame {
+  at: number;
+  /** 그 판에 앉은 사람 수 */
+  players: number;
+  /** 순위 (1 이 1등) */
+  rank: number;
+  score: number;
+  winPoints: number;
+  won: boolean;
+  /** 맵 모양 (hex, islands 등) */
+  map: string;
+}
+
+/** 처음 화면의 내 전적 */
+export interface ProfileView {
+  nickname: string;
+  games: number;
+  wins: number;
+  bestScore: number;
+  recent: ProfileGame[];
+  /** 연결된 기기 수 */
+  devices: number;
+}
+
+/** 순위표 한 줄 (프로필 번호는 보내지 않는다) */
+export interface LeaderRow {
+  rank: number;
+  nickname: string;
+  wins: number;
+  games: number;
+  /** 이 줄이 나인지 */
+  me: boolean;
+}
+
+/** 다른 기기와 전적을 잇는 연결 코드 자릿수 */
+export const LINK_CODE_LENGTH = 6;
 
 /** 다른 사람에게도 공개되는 플레이어 정보. 종류별 자원과 발전 카드 종류는 포함하지 않는다. */
 export interface GamePlayerView {
@@ -370,6 +416,12 @@ export interface ClientToServerEvents {
   'chat:emote': (p: { emote: string }, ack: Ack) => void;
   /** 보드 한 자리를 가리킨다 (연달아 3번, 그 뒤 1초에 한 번) */
   'chat:ping': (p: { kind: 'tile' | 'vertex' | 'edge'; target: string }, ack: Ack) => void;
+  /** 내 전적과 순위표 (이 연결의 프로필 기준) */
+  'profile:get': (p: Record<string, never>, ack: Ack<{ profile: ProfileView | null; leaderboard: LeaderRow[] }>) => void;
+  /** 다른 기기와 전적을 이을 6자리 코드를 만든다 (10분 동안 한 번만 쓸 수 있다) */
+  'profile:link': (p: Record<string, never>, ack: Ack<{ code: string; expiresAt: number }>) => void;
+  /** 다른 기기에서 만든 코드를 넣어 이 기기를 그 전적에 잇는다. secret 은 이 기기가 새로 만든 비밀 값이다. */
+  'profile:redeem': (p: { code: string; secret: string }, ack: Ack<{ profileId: string; profile: ProfileView | null }>) => void;
   /** 내가 가진 달성(최장 교역로·최강 기사단, 5초에 한 번)이나 승리(2초에 한 번)를 한마디와 함께 모두에게 뽐낸다 */
   'chat:brag': (p: { award: BragKind; line?: number }, ack: Ack) => void;
 }
@@ -378,4 +430,7 @@ export interface ClientToServerEvents {
 export interface HandshakeAuth {
   roomCode?: string;
   token?: string;
+  /** 이 기기의 프로필 (전적). 처음 들어올 때 브라우저가 만들어 저장해 둔 값이다. */
+  profileId?: string;
+  profileSecret?: string;
 }

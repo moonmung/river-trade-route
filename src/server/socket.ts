@@ -8,17 +8,25 @@ import type {
   ServerToClientEvents,
   SessionInfo,
 } from '../shared/protocol';
-import { SEAT_CODE_LENGTH, normalizeSeatCode } from '../shared/protocol';
+import { LINK_CODE_LENGTH, SEAT_CODE_LENGTH, normalizeSeatCode } from '../shared/protocol';
 import { isRequestId, normalizeNickname, normalizeRoomCode, parseAction } from '../shared/validate';
 import { ChatHub } from './chat';
-import { isLoopbackAddress } from './net';
+import { clientAddress, isLoopbackAddress } from './net';
+import { isProfileSecret, type ProfileStore } from './profiles';
 import { isRoomError, type Room, type RoomManager, type RoomPlayer } from './rooms';
 import { buildRoomView } from './view';
 
 interface SocketData {
   roomCode?: string;
   playerId?: string;
+  /** 연결할 때 확인한 이 기기의 전적 프로필 */
+  profileId?: string;
+  /** 연결 코드를 틀린 횟수 (마구 넣어 보기 막기) */
+  linkFails?: number;
 }
+
+/** 한 연결에서 연결 코드를 틀려도 되는 횟수 */
+const LINK_FAILS_MAX = 8;
 
 type IOServer = Server<ClientToServerEvents, ServerToClientEvents, Record<string, never>, SocketData>;
 type IOSocket = Socket<ClientToServerEvents, ServerToClientEvents, Record<string, never>, SocketData>;
@@ -31,7 +39,24 @@ function fail(error: string, code?: string): AckResult {
   return { ok: false, error, code };
 }
 
-export function attachSocketHandlers(io: IOServer, rooms: RoomManager, log: (msg: string) => void): void {
+export interface SocketOptions {
+  /**
+   * 같은 서버 안의 프록시(Caddy 등) 뒤에서 돌 때 true. 그러면 모든 연결이 127.0.0.1 에서 오므로,
+   * "서버를 켠 PC에서만" 판정에 프록시가 붙여 준 X-Forwarded-For 의 진짜 접속 주소를 쓴다.
+   */
+  trustProxy?: boolean;
+}
+
+export function attachSocketHandlers(
+  io: IOServer,
+  rooms: RoomManager,
+  log: (msg: string) => void,
+  profiles: ProfileStore | null = null,
+  opts: SocketOptions = {},
+): void {
+  /** 이 연결이 서버를 켠 PC 에서 왔는지 (프록시 뒤면 프록시가 알려 준 진짜 주소로 판정) */
+  const fromServerPc = (socket: IOSocket) =>
+    isLoopbackAddress(clientAddress(socket.handshake.address, socket.handshake.headers['x-forwarded-for'], opts.trustProxy === true));
   /** 방 채팅 (방마다 최근 메시지 보관, 도배 방지) */
   const chat = new ChatHub();
 
@@ -66,6 +91,12 @@ export function attachSocketHandlers(io: IOServer, rooms: RoomManager, log: (msg
     }
     player.socketId = socket.id;
     player.connected = true;
+    // 전적: 프로필 없이 앉은 자리면 이 기기의 프로필을 붙인다. 이미 있으면(자리를 넘겨받은 경우 등) 처음 앉은 사람 것을 지킨다.
+    if (profiles && socket.data.profileId && !player.profileId) {
+      player.profileId = socket.data.profileId;
+      player.record = profiles.summary(player.profileId);
+      rooms.markChanged();
+    }
     socket.data.roomCode = room.code;
     socket.data.playerId = player.id;
     socket.join(room.code);
@@ -107,6 +138,9 @@ export function attachSocketHandlers(io: IOServer, rooms: RoomManager, log: (msg
   io.on('connection', (socket: IOSocket) => {
     // 재접속: 연결할 때 보낸 참가 토큰으로 기존 자리를 찾는다.
     const auth = (socket.handshake.auth ?? {}) as HandshakeAuth;
+    // 전적: 이 기기의 프로필을 확인한다 (처음 보는 번호면 새로 만든다). 자리에 앉기 전에 확인해야 자리에 붙일 수 있다.
+    const profile = profiles?.authenticate(auth.profileId, auth.profileSecret) ?? null;
+    if (profile) socket.data.profileId = profile.id;
     if (auth.roomCode || auth.token) {
       const code = normalizeRoomCode(auth.roomCode);
       const found = code && typeof auth.token === 'string' ? rooms.authenticate(code, auth.token) : null;
@@ -122,6 +156,42 @@ export function attachSocketHandlers(io: IOServer, rooms: RoomManager, log: (msg
         });
       }
     }
+
+    // ───── 전적 ─────
+    socket.on('profile:get', (_payload, ack) => {
+      const reply = safeAck(ack);
+      if (!profiles) return reply(fail('전적을 쓸 수 없는 서버입니다.'));
+      const id = socket.data.profileId ?? null;
+      const res = { ok: true as const, profile: profiles.view(id), leaderboard: profiles.leaderboard(id) };
+      reply(res);
+    });
+
+    socket.on('profile:link', (_payload, ack) => {
+      const reply = safeAck(ack);
+      const id = socket.data.profileId;
+      if (!profiles || !id) return reply(fail('이 기기의 전적을 찾을 수 없습니다. 새로고침한 뒤 다시 해 보세요.'));
+      const link = profiles.createLinkCode(id);
+      if (!link) return reply(fail('연결 코드를 만들지 못했습니다.'));
+      reply({ ok: true, ...link });
+    });
+
+    socket.on('profile:redeem', (payload, ack) => {
+      const reply = safeAck(ack);
+      if (!profiles) return reply(fail('전적을 쓸 수 없는 서버입니다.'));
+      if ((socket.data.linkFails ?? 0) >= LINK_FAILS_MAX) return reply(fail('코드를 너무 많이 틀렸습니다. 새로고침한 뒤 다시 해 보세요.'));
+      const p = (payload ?? {}) as { code?: unknown; secret?: unknown };
+      const code = typeof p.code === 'string' ? p.code.replace(/\D/g, '') : '';
+      if (code.length !== LINK_CODE_LENGTH || !isProfileSecret(p.secret)) return reply(fail(`${LINK_CODE_LENGTH}자리 숫자 코드를 넣으세요.`));
+      const profile = profiles.redeemLinkCode(code, p.secret);
+      if (!profile) {
+        socket.data.linkFails = (socket.data.linkFails ?? 0) + 1;
+        return reply(fail('코드가 맞지 않거나 시간이 지났습니다. 다른 기기에서 새 코드를 만들어 주세요.'));
+      }
+      socket.data.profileId = profile.id;
+      log(`[전적] 기기를 연결했습니다 (연결된 기기 ${profile.secrets.length}대).`);
+      const res = { ok: true as const, profileId: profile.id, profile: profiles.view(profile.id) };
+      reply(res);
+    });
 
     socket.on('room:create', (payload, ack) => {
       const reply = safeAck(ack);
@@ -319,14 +389,14 @@ export function attachSocketHandlers(io: IOServer, rooms: RoomManager, log: (msg
     // 서버를 켠 PC(이 컴퓨터의 브라우저)에서만: 남은 방 목록과 지우기. 휴대폰 등 다른 기기의 요청은 거절한다.
     socket.on('rooms:list', (_payload, ack) => {
       const reply = safeAck(ack);
-      if (!isLoopbackAddress(socket.handshake.address)) return reply(fail('서버를 켠 PC에서만 볼 수 있습니다.', 'NOT_ALLOWED'));
+      if (!fromServerPc(socket)) return reply(fail('서버를 켠 PC에서만 볼 수 있습니다.', 'NOT_ALLOWED'));
       const res: AckResult<{ rooms: RoomListing[] }> = { ok: true, rooms: rooms.list() };
       reply(res);
     });
 
     socket.on('rooms:remove', (payload, ack) => {
       const reply = safeAck(ack);
-      if (!isLoopbackAddress(socket.handshake.address)) return reply(fail('서버를 켠 PC에서만 지울 수 있습니다.', 'NOT_ALLOWED'));
+      if (!fromServerPc(socket)) return reply(fail('서버를 켠 PC에서만 지울 수 있습니다.', 'NOT_ALLOWED'));
       const raw = (payload ?? {}) as { codes?: unknown };
       if (!Array.isArray(raw.codes) || raw.codes.length > 200) return reply(fail('잘못된 요청입니다.', 'BAD_REQUEST'));
       const removed: string[] = [];
